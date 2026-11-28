@@ -89,6 +89,12 @@ type EditorProps = {
   pastedText?: PastedTextToken[];
   attachments?: ComposerAttachmentToken[];
   submitDisabled: boolean;
+  /**
+   * When true (the mobile layout), plain Enter inserts a newline instead of
+   * submitting. Shift+Enter always inserts a newline and Cmd/Ctrl+Enter still
+   * submits, so hardware keyboards keep the desktop shortcuts.
+   */
+  enterInsertsNewLine?: boolean;
   placeholder: string;
   /** When true the composer is in `!` shell mode (commands run without the LLM). */
   shellMode?: boolean;
@@ -1168,7 +1174,11 @@ function SyncPlugin(props: {
   return null;
 }
 
-function SubmitPlugin(props: { onSubmit: (options: { queue: boolean }) => void | Promise<void>; disabled: boolean }) {
+function SubmitPlugin(props: {
+  onSubmit: (options: { queue: boolean }) => void | Promise<void>;
+  disabled: boolean;
+  enterInsertsNewLine: boolean;
+}) {
   const [editor] = useLexicalComposerContext();
   const onSubmitRef = useRef(props.onSubmit);
 
@@ -1188,17 +1198,21 @@ function SubmitPlugin(props: { onSubmit: (options: { queue: boolean }) => void |
         if (event?.isComposing === true || event?.keyCode === 229) return false;
         // Shift+Enter inserts a newline — let the editor handle it.
         if (event?.shiftKey) return false;
+        const modified = event?.metaKey === true || event?.ctrlKey === true;
+        // Mobile: plain Enter is a newline. Let Lexical/PlainTextPlugin insert
+        // it (which also keeps the pill caret-anchor handling in one place).
+        if (props.enterInsertsNewLine && !modified) return false;
         const selection = $getSelection();
         if (!$isRangeSelection(selection)) return false;
         // Plain Enter submits. Cmd/Ctrl+Enter is the modifier: while the
         // agent is busy, Enter queues and the modifier steers.
         event?.preventDefault();
-        void onSubmitRef.current({ queue: event?.metaKey === true || event?.ctrlKey === true });
+        void onSubmitRef.current({ queue: modified });
         return true;
       },
       COMMAND_PRIORITY_HIGH,
     );
-  }, [editor, props.disabled]);
+  }, [editor, props.disabled, props.enterInsertsNewLine]);
 
   return null;
 }
@@ -2170,6 +2184,7 @@ export const LexicalPromptEditor = forwardRef<LexicalPromptEditorHandle, EditorP
             <ContentEditable
               className={`min-h-[60px] max-h-[280px] w-full resize-none overflow-y-auto bg-transparent text-base leading-6 text-dls-text outline-none placeholder:text-dls-secondary lg:text-[13px] lg:leading-[1.55] [&_p]:min-h-[1.5rem] [&_p]:m-0${props.shellMode ? " font-mono" : ""}`}
               aria-placeholder={props.placeholder}
+              enterKeyHint={props.enterInsertsNewLine ? "enter" : undefined}
               placeholder={<span />}
               onPaste={props.onPaste}
               onDrop={props.onDrop}
@@ -2216,7 +2231,11 @@ export const LexicalPromptEditor = forwardRef<LexicalPromptEditorHandle, EditorP
           pastedText={props.pastedText}
           attachments={props.attachments}
         />
-        <SubmitPlugin onSubmit={props.onSubmit} disabled={props.submitDisabled} />
+        <SubmitPlugin
+          onSubmit={props.onSubmit}
+          disabled={props.submitDisabled}
+          enterInsertsNewLine={props.enterInsertsNewLine ?? false}
+        />
         <PasteChipPlugin onPasteText={props.onPasteText} />
         <PastedTextExpandPlugin pastedText={props.pastedText} onExpandPastedText={props.onExpandPastedText} />
         <AttachmentChipPlugin onRemoveAttachment={props.onRemoveAttachment} onExpandAttachment={props.onExpandAttachment} />

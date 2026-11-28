@@ -8,6 +8,7 @@ import { toast } from "@/components/ui/sonner";
 import type { CloudImportedPlugin, CloudImportedPluginFile } from "@/app/cloud/import-state";
 import type { ComposerAttachment, McpServerEntry, McpStatus, McpStatusMap, ModelOption, ModelRef, PromptMode, SkillCard, SlashCommandOption } from "@/app/types";
 import { DEFAULT_AGENT_NAME } from "@/app/constants";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { t } from "@/i18n";
 import { useComposerStateStore } from "../composer-state-store";
 import type { ComposerHistoryEntry } from "../session-render-state";
@@ -271,6 +272,9 @@ function pluginSlashCommandName(file: CloudImportedPluginFile) {
 export const ReactSessionComposer = memo(function ReactSessionComposer(props: ComposerProps) {
   let fileInput: HTMLInputElement | undefined;
   const orgMcp = useOrgMcpConnections();
+  // On the mobile layout the software keyboard's Enter key must insert a
+  // newline instead of submitting; the send button is the send affordance.
+  const enterInsertsNewLine = useIsMobile();
   const [fallbackCapabilityCacheKey] = useState(() => nextComposerCapabilityCacheKey());
   const capabilityCacheKey = props.capabilityCacheKey?.trim() || fallbackCapabilityCacheKey;
   const commandsCacheKey = `${capabilityCacheKey}:commands`;
@@ -329,7 +333,9 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   }, [props.draft]);
 
   // Follow-up message UX (only relevant while the agent is busy):
-  // - Enter (and the send button) queues the message until the agent finishes.
+  // - Desktop: Enter queues the message until the agent finishes.
+  // - Mobile: Enter inserts a newline and the action button is Stop while
+  //   busy, so touch-only users send the follow-up once the agent finishes.
   // - Cmd/Ctrl+Enter sends immediately (the agent adjusts mid-task, aka "steer").
   // - Escape arms a "Hit Escape again to stop the agent" prompt for 3s;
   //   a second Escape within that window stops the agent.
@@ -394,8 +400,10 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     if (escapeTimerRef.current) clearTimeout(escapeTimerRef.current);
   }, []);
 
-  // Editor submit (Enter). While idle this sends normally; while busy
-  // Enter queues until the agent finishes, and Cmd/Ctrl+Enter steers.
+  // Editor submit (Enter). On desktop, while idle this sends normally; while
+  // busy Enter queues until the agent finishes, and Cmd/Ctrl+Enter steers.
+  // On mobile plain Enter never reaches here — the editor inserts a newline —
+  // but Cmd/Ctrl+Enter still steers for hardware keyboards.
   // In shell mode the command always runs without the LLM: submit immediately
   // when idle, otherwise queue it like any other follow-up.
   const handleEditorSubmit = useCallback((options: { queue: boolean }) => {
@@ -1447,6 +1455,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               pastedText={pastedTextTokens}
               attachments={attachmentTokens}
               submitDisabled={props.disabled}
+              enterInsertsNewLine={enterInsertsNewLine}
               placeholder={props.mode === "shell" ? t("composer.shell_placeholder") : t("composer.placeholder")}
               shellMode={props.mode === "shell"}
               onShellModeChange={(shell) => props.onModeChange(shell ? "shell" : "prompt")}
