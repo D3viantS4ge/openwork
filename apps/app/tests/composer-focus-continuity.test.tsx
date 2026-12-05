@@ -511,9 +511,12 @@ test.each([
         () => container.querySelector('[data-message-role="user"]') !== null,
         "the user message bubble",
       );
-      const editButton = container.querySelector<HTMLButtonElement>('button[aria-label="Edit message"]');
-      if (!editButton) throw new Error("Expected the Edit message button");
-      await act(async () => editButton.click());
+      const editButton = () => {
+        const button = container.querySelector<HTMLButtonElement>('button[aria-label="Edit message"]');
+        if (!button) throw new Error("Expected the Edit message button");
+        return button;
+      };
+      await act(async () => editButton().click());
       await waitFor(
         () => container.querySelector('[data-message-role="user"] [class*="ring-sky-500"]') !== null,
         "the edited-message highlight",
@@ -538,6 +541,43 @@ test.each([
       expect(useComposerStateStore.getState().sessions[sessionId]?.draft).toBe("resynced text");
       expect(useComposerStateStore.getState().sessions[sessionId]?.revertMessageId).toBe("existing-user-message");
       expect(container.querySelector('[data-message-role="user"] [class*="ring-sky-500"]')).not.toBeNull();
+
+      // A second click on the same prompt cancels the edit target but keeps
+      // the restored prompt as an ordinary draft.
+      await act(async () => editButton().click());
+      await waitFor(
+        () => container.querySelector('[data-message-role="user"] [class*="ring-sky-500"]') === null,
+        "the edited-message highlight to clear",
+      );
+      expect(useComposerStateStore.getState().sessions[sessionId]?.revertMessageId).toBeNull();
+      expect(useComposerStateStore.getState().sessions[sessionId]?.draft).toBe("resynced text");
+      expect(useComposerStateStore.getState().sessions[sessionId]?.attachments).toHaveLength(1);
+
+      // A third click selects it again, exactly like the first click.
+      await act(async () => editButton().click());
+      await waitFor(
+        () => container.querySelector('[data-message-role="user"] [class*="ring-sky-500"]') !== null,
+        "the edited-message highlight to return",
+      );
+      expect(useComposerStateStore.getState().sessions[sessionId]?.revertMessageId).toBe("existing-user-message");
+      expect(useComposerStateStore.getState().sessions[sessionId]?.draft).toContain("Keep this session mounted.");
+      expect(useComposerStateStore.getState().sessions[sessionId]?.attachments).toHaveLength(1);
+
+      // Unselect once more: submitting the current prompt must not carry the
+      // edit boundary, so the send appends instead of reverting history.
+      await act(async () => editButton().click());
+      await waitFor(
+        () => container.querySelector('[data-message-role="user"] [class*="ring-sky-500"]') === null,
+        "the edit highlight to clear before sending",
+      );
+      expect(useComposerStateStore.getState().sessions[sessionId]?.revertMessageId).toBeNull();
+      const sendButton = container.querySelector<HTMLButtonElement>('button[aria-label="Run task"]');
+      if (!sendButton || sendButton.disabled) throw new Error("Expected an enabled send button");
+      await act(async () => sendButton.click());
+      await waitFor(() => sentDrafts.length === 1, "the unselected prompt to send");
+      expect(sentDrafts[0]?.revertMessageId).toBeUndefined();
+      expect(sentDrafts[0]?.text).toContain("Keep this session mounted.");
+      await act(async () => submission.resolve({ outcome: "accepted" }));
       return;
     }
 

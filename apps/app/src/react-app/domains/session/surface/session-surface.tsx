@@ -3420,12 +3420,19 @@ export function SessionSurface(props: SessionSurfaceProps) {
 
   const handleEditUserMessage = useCallback((message: UIMessage) => {
     if (archived) return;
+    // Clicking the prompt already being edited cancels the edit target. Keep
+    // the restored text and attachments as an ordinary draft so sending it
+    // appends a new prompt instead of reverting and replacing history.
+    if (getComposerRevertMessageId(useComposerStateStore.getState(), props.sessionId) === message.id) {
+      clearComposerRevertTarget(props.sessionId);
+      return;
+    }
     const restored = restorePromptFromMessageParts(message.parts);
     if (!restored.text && restored.attachments.length === 0) return;
     // Preserve the boundary with the draft; the destructive revert is deferred
     // until the replacement prompt is actually sent.
     void typeComposerPrompt(restored.text, restored.attachments, message.id);
-  }, [archived, typeComposerPrompt]);
+  }, [archived, clearComposerRevertTarget, props.sessionId, typeComposerPrompt]);
 
   const handleRestoreRevertedSession = useCallback(() => {
     if (archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
