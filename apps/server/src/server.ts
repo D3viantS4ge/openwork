@@ -861,8 +861,8 @@ export async function startServer(config: ServerConfig): Promise<ServeResult> {
         if (typeof cause === "string") errorCause = cause;
       };
 
-      const finalize = (response: Response) => {
-        const wrapped = withCors(response, request, config);
+      const finalize = (response: Response, options: { cors?: boolean } = {}) => {
+        const wrapped = options.cors === false ? response : withCors(response, request, config);
         if (config.logRequests) {
             logRequest({
               logger,
@@ -1031,7 +1031,7 @@ export async function startServer(config: ServerConfig): Promise<ServeResult> {
       const route = matchRoute(routes, request.method, url.pathname);
       if (!route) {
         const staticUiResponse = await serveStaticUi(request, config);
-        if (staticUiResponse) return finalize(staticUiResponse);
+        if (staticUiResponse) return finalize(staticUiResponse, { cors: false });
         errorMessage = "not_found";
         return finalize(jsonResponse({ code: "not_found", message: "Not found" }, 404));
       }

@@ -144,11 +144,13 @@ Defaults to `~/.config/openwork/server.json` (override with `OPENWORK_SERVER_CON
 - `OPENWORK_APPROVAL_MODE` (`manual` | `auto`)
 - `OPENWORK_APPROVAL_TIMEOUT_MS`
 - `OPENWORK_WORKSPACES` (JSON array or comma-separated list of paths)
-- `OPENWORK_CORS_ORIGINS` (comma-separated list or `*`)
+- `OPENWORK_CORS_ORIGINS` API CORS origins (comma-separated list or `*`)
 - `OPENWORK_OPENCODE_BASE_URL`
 - `OPENWORK_OPENCODE_DIRECTORY`
 - `OPENWORK_OPENCODE_USERNAME`
 - `OPENWORK_OPENCODE_PASSWORD`
+
+CORS applies to API responses. Static UI responses served from `OPENWORK_WEB_ROOT` are same-origin and do not include `Access-Control-Allow-Origin`.
 
 Token management (scoped tokens):
 

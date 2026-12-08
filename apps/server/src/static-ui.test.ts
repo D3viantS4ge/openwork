@@ -231,4 +231,33 @@ describe("serveStaticUi", () => {
       }
     });
   });
+
+  test("does not send CORS headers on static UI responses while API routes keep them", async () => {
+    const root = await createWebRoot();
+    await withWebRoot(root, async () => {
+      const server = await startServer(serverConfig(root, 0));
+      try {
+        const base = `http://127.0.0.1:${server.port}`;
+        const origin = "https://public.example.test";
+
+        const index = await fetch(`${base}/`, { headers: { Origin: origin } });
+        expect(index.status).toBe(200);
+        expect(index.headers.get("Access-Control-Allow-Origin")).toBeNull();
+        expect(await index.text()).toContain("App shell");
+
+        const deepRoute = await fetch(`${base}/settings/general`, { headers: { Origin: origin } });
+        expect(deepRoute.status).toBe(200);
+        expect(deepRoute.headers.get("Access-Control-Allow-Origin")).toBeNull();
+
+        const asset = await fetch(`${base}/assets/app.123.js`, { headers: { Origin: origin } });
+        expect(asset.status).toBe(200);
+        expect(asset.headers.get("Access-Control-Allow-Origin")).toBeNull();
+
+        const api = await fetch(`${base}/health`, { headers: { Origin: origin } });
+        expect(api.headers.get("Access-Control-Allow-Origin")).toBe("*");
+      } finally {
+        await server.stop();
+      }
+    });
+  });
 });
