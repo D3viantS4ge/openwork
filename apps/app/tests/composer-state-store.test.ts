@@ -10,6 +10,7 @@ import {
 } from "../src/react-app/domains/session/surface/composer-auto-send";
 import {
   composerDraftNeedsHydration,
+  getComposerDraft,
   getComposerQueuedDrafts,
   getComposerRevertMessageId,
   type ComposerSessionState,
@@ -100,7 +101,7 @@ describe("composer state store", () => {
     expect(getComposerQueuedDrafts(useComposerStateStore.getState(), "session-a")[0]?.draft.messageId).toBe(first.draft.messageId);
   });
 
-  test("carries an edit boundary until clear, replacement, or session switch", () => {
+  test("carries an edit boundary until an explicit clear, replacement, or session switch", () => {
     const { clearRevertTarget, replaceDraft, setDraft } = useComposerStateStore.getState();
     replaceDraft("session-a", "original prompt", "message-a");
 
@@ -108,8 +109,9 @@ describe("composer state store", () => {
     setDraft("session-a", "edited prompt");
     expect(getComposerRevertMessageId(useComposerStateStore.getState(), "session-a")).toBe("message-a");
 
+    // Erasing the text is not a request to cancel the edit.
     setDraft("session-a", "");
-    expect(getComposerRevertMessageId(useComposerStateStore.getState(), "session-a")).toBeNull();
+    expect(getComposerRevertMessageId(useComposerStateStore.getState(), "session-a")).toBe("message-a");
 
     replaceDraft("session-a", "original prompt", "message-a");
     replaceDraft("session-a", "normal replacement");
@@ -119,6 +121,17 @@ describe("composer state store", () => {
     clearRevertTarget("session-a");
     expect(getComposerRevertMessageId(useComposerStateStore.getState(), "session-a")).toBeNull();
     expect(useComposerStateStore.getState().sessions["session-a"]?.draft).toBe("original prompt");
+  });
+
+  test("clearing and retyping keeps the edited message target", () => {
+    const { replaceDraft, setDraft } = useComposerStateStore.getState();
+    replaceDraft("session-a", "original prompt", "message-a");
+
+    setDraft("session-a", "");
+    setDraft("session-a", "rewritten prompt");
+
+    expect(getComposerRevertMessageId(useComposerStateStore.getState(), "session-a")).toBe("message-a");
+    expect(getComposerDraft(useComposerStateStore.getState(), "session-a")).toBe("rewritten prompt");
   });
 
   test("retains live attachment state only inside the same claimed draft scope", () => {
@@ -231,6 +244,24 @@ describe("hydrateDraft preserveState", () => {
     const session = useComposerStateStore.getState().sessions["session-a"];
     expect(session?.draft).toBe("second draft");
     expect(session?.revertMessageId).toBe("msg_edit");
+  });
+
+  test("empty same-scope hydration keeps the edit target while clearing the draft", () => {
+    const { replaceDraft, hydrateDraft } = useComposerStateStore.getState();
+    replaceDraft("session-a", "edited prompt", "msg_edit");
+    hydrateDraft("session-a", "", true);
+
+    const session = useComposerStateStore.getState().sessions["session-a"];
+    expect(session?.draft).toBe("");
+    expect(session?.revertMessageId).toBe("msg_edit");
+  });
+
+  test("empty scope-change hydration still drops the edit target", () => {
+    const { replaceDraft, hydrateDraft } = useComposerStateStore.getState();
+    replaceDraft("session-a", "edited prompt", "msg_edit");
+    hydrateDraft("session-a", "", false);
+
+    expect(useComposerStateStore.getState().sessions["session-a"]).toBeUndefined();
   });
 
   test("scope-change hydration rebuilds a clean session (revert target dropped)", () => {

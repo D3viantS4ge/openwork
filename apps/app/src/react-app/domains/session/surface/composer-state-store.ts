@@ -142,9 +142,8 @@ export const useComposerStateStore = create<ComposerStateStore>((set) => ({
   queuedDrafts: {},
   setDraft: (sessionId, draft) => set((state) => {
     const current = getWritableSession(state, sessionId);
-    const revertMessageId = draft ? current.revertMessageId : null;
-    if (current.draft === draft && current.revertMessageId === revertMessageId) return state;
-    return { sessions: { ...state.sessions, [sessionId]: { ...current, draft, revertMessageId } } };
+    if (current.draft === draft) return state;
+    return { sessions: { ...state.sessions, [sessionId]: { ...current, draft } } };
   }),
   setMode: (sessionId, mode) => set((state) => {
     const current = getWritableSession(state, sessionId);
@@ -187,6 +186,27 @@ export const useComposerStateStore = create<ComposerStateStore>((set) => ({
     const current = state.sessions[sessionId];
     if (!draft) {
       if (!current) return state;
+      // Erasing the text is not a request to cancel an edit. A same-scope
+      // re-sync of an empty persisted draft keeps the edited-message target
+      // (and clears the other live composer state); only an explicit clear,
+      // a replacement, or a scope change cancels editing.
+      if (preserveState && current.revertMessageId) {
+        if (!current.draft
+          && current.mode === mode
+          && current.attachments.length === 0
+          && Object.keys(current.mentions).length === 0
+          && current.pasteParts.length === 0) return state;
+        return {
+          sessions: {
+            ...state.sessions,
+            [sessionId]: {
+              ...createEmptyComposerSession(),
+              mode,
+              revertMessageId: current.revertMessageId,
+            },
+          },
+        };
+      }
       const sessions = { ...state.sessions };
       delete sessions[sessionId];
       return { sessions };
@@ -196,8 +216,8 @@ export const useComposerStateStore = create<ComposerStateStore>((set) => ({
       // state (revertMessageId for the edit highlight, attachments, mentions,
       // pasteParts) instead of rebuilding from scratch. Rebuilding would drop
       // the edit target before the browser paints, hiding the edited-message
-      // highlight. Sending still clears via clearSession; clearing the draft
-      // still nulls revertMessageId via setDraft.
+      // highlight. Sending still clears via clearSession; erasing the draft
+      // keeps the edit target until an explicit clear.
       if (current.draft === draft && current.mode === mode) return state;
       return { sessions: { ...state.sessions, [sessionId]: { ...current, draft, mode } } };
     }
