@@ -519,19 +519,14 @@ type AssistantMessageProps = {
   isLastMessage: boolean
   isStreaming: boolean
   isLastStep: boolean
-  /** Set when the turn's collapsed step run shows this reasoning instead. */
-  hideReasoning?: boolean
 }
 
 const AssistantMessage = React.memo(
-  ({ message, isStreaming, hideReasoning }: AssistantMessageProps) => {
+  ({ message, isStreaming }: AssistantMessageProps) => {
     const { showThinking, highlightQuery } = useMessageList()
     const assistantRenderGroups = React.useMemo(
-      () => {
-        const groups = getAssistantRenderGroups(message.parts, showThinking)
-        return hideReasoning ? groups.filter((group) => group.kind !== "reasoning") : groups
-      },
-      [hideReasoning, message.parts, showThinking]
+      () => getAssistantRenderGroups(message.parts, showThinking),
+      [message.parts, showThinking]
     )
 
     return (
@@ -859,11 +854,10 @@ type MessageComponentProps = {
   isLastMessage: boolean
   isStreaming: boolean
   isLastStep: boolean
-  hideReasoning?: boolean
 }
 
 const MessageComponent = React.memo(
-  ({ message, isLastMessage, isStreaming, isLastStep, hideReasoning }: MessageComponentProps) => {
+  ({ message, isLastMessage, isStreaming, isLastStep }: MessageComponentProps) => {
     if (isSessionErrorMessage(message)) {
       const presentation = sessionErrorPresentationFromUIMessage(message)
       return (
@@ -890,7 +884,6 @@ const MessageComponent = React.memo(
           isLastMessage={isLastMessage}
           isStreaming={isStreaming}
           isLastStep={isLastStep}
-          hideReasoning={hideReasoning}
         />
       )
     }
@@ -1219,10 +1212,10 @@ function getRenderableMessage(message: UIMessage) {
 }
 
 /**
- * A finished turn's steps collapse to a single "Worked for 1m 19s" line
+ * A finished turn's step run collapses to a single "Worked for 1m 19s" line
  * that expands back into the full run. Only live turns show their steps
- * unprompted; once the answer is in, the reasoning is available but out
- * of the way.
+ * unprompted; reasoning that belongs to the answer message stays with it
+ * instead of being hoisted into this run.
  */
 function CompletedStepRun({ label, children }: { label: string; children: React.ReactNode }) {
   const [open, setOpen] = React.useState(false)
@@ -1325,17 +1318,6 @@ function MessageGroup({
   const stepsStartedAt = stepItems.length > 0 ? getMessageCreated(stepItems[0].message) : null
   const stepsEndedAt = getMessageCompleted(lastItem.message) ?? getMessageCreated(lastItem.message)
 
-  // The answer message's own thinking belongs to the work, not the answer, so
-  // a collapsed run shows it and the message below renders text only.
-  const proseReasoning = proseItems.flatMap((item) =>
-    item.message.role === "assistant" && !isSessionErrorMessage(item.message)
-      ? getAssistantRenderGroups(item.message.parts, showThinking).flatMap((group, groupIndex) =>
-        group.kind === "reasoning"
-          ? [{ key: JSON.stringify(["reasoning", item.message.id, groupIndex]), text: group.text, isStreaming: group.isStreaming }]
-          : []
-      )
-      : []
-  )
   // An aggregate line counts each call it absorbed: it reads as one row but
   // stands for that much work, and folding should key off the work done.
   const stepRowCount =
@@ -1349,7 +1331,7 @@ function MessageGroup({
           )
           : 1),
       0
-    ) + proseReasoning.length
+    )
   const stepRunLabel =
     stepsStartedAt !== null && stepsEndedAt !== null && stepsEndedAt > stepsStartedAt
       ? `Worked for ${formatToolCallDuration(stepsEndedAt - stepsStartedAt)}`
@@ -1359,18 +1341,8 @@ function MessageGroup({
   // A short finished run reads fine as a list, so only long ones fold away.
   const collapseSteps =
     !isLiveGroup && stepItems.length > 0 && stepRowCount > COLLAPSED_STEP_RUN_MIN_ROWS
-  const foldedReasoning = collapseSteps
-    ? proseReasoning.map((reasoning) => (
-      <Message
-        key={`folded-reasoning-${reasoning.key}`}
-        className="mx-auto flex w-full max-w-3xl flex-col items-start gap-2 px-2 md:px-10"
-      >
-        <ReasoningBlock disclosureKey={reasoning.key} text={reasoning.text} isStreaming={reasoning.isStreaming} />
-      </Message>
-    ))
-    : []
 
-  const renderItem = (item: UIMessageWithIndex, groupIndex: number, hideReasoning?: boolean) => {
+  const renderItem = (item: UIMessageWithIndex, groupIndex: number) => {
     const isLastMessage = isLastGroup && item.index === lastItem.index
 
     return (
@@ -1380,7 +1352,6 @@ function MessageGroup({
           isLastMessage={isLastMessage}
           isStreaming={isLastMessage && isStreaming}
           isLastStep={groupIndex === items.length - 1}
-          hideReasoning={hideReasoning}
         />
       </div>
     )
@@ -1389,7 +1360,7 @@ function MessageGroup({
   // Consecutive step messages that contain nothing but command/edit/read/
   // search tool calls merge into one aggregate line (Paper "Recurring
   // actions"); any prose, reasoning, or other tool breaks the run.
-  const renderItems = (slice: UIMessageWithIndex[], offset: number, hideReasoning?: boolean) => {
+  const renderItems = (slice: UIMessageWithIndex[], offset: number) => {
     const nodes: React.ReactNode[] = []
     let run: { parts: AnyToolPart[]; key: string } | null = null
     const flush = () => {
@@ -1479,7 +1450,7 @@ function MessageGroup({
         return
       }
       flush()
-      nodes.push(renderItem(item, offset + sliceIndex, hideReasoning))
+      nodes.push(renderItem(item, offset + sliceIndex))
     })
     flush()
     return nodes
@@ -1496,7 +1467,6 @@ function MessageGroup({
           <CompletedStepRun label={stepRunLabel}>
             <div className="flex max-h-[min(52rem,80dvh)] flex-col gap-2 overflow-y-auto">
               {renderItems(stepItems, 0)}
-              {foldedReasoning}
             </div>
           </CompletedStepRun>
         ) : (
@@ -1513,7 +1483,7 @@ function MessageGroup({
           <McpAppFrame part={part} />
         </Message>
       ))}
-      {renderItems(proseItems, stepItems.length, collapseSteps)}
+      {renderItems(proseItems, stepItems.length)}
       {lastTextMessage && !isStreaming && (
         <div className={cn("mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2 px-2 transition-opacity duration-150 group-hover/message-group:opacity-100 max-lg:opacity-100 pointer-coarse:opacity-100 md:px-8", forkingMessageId && forkingMessageId === lastRealItem?.message.id ? "opacity-100" : "opacity-0")}>
           <MessageActions className="flex gap-0">

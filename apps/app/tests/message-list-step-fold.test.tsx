@@ -29,6 +29,10 @@ function editPart(id: string, filePath: string): DynamicToolUIPart {
   };
 }
 
+function reasoningPart(text: string): UIMessage["parts"][number] {
+  return { type: "reasoning", text, state: "done" };
+}
+
 /**
  * Other test files stub `globalThis.window` and can leak it into a shared
  * bun test worker. Static SSR rendering must not see a partial window stub
@@ -155,5 +159,66 @@ describe("finished turn step fold (single OpenCode message per turn)", () => {
     const run = markup.indexOf("Ran 2 commands");
     expect(openingThought).toBeGreaterThan(-1);
     expect(run).toBeGreaterThan(openingThought);
+  });
+
+  test("keeps the answer message's own thought after the answer instead of hoisting it into the step run", () => {
+    const assistant: UIMessage = {
+      id: "assistant-4",
+      role: "assistant",
+      metadata: { opencode: { created: 1_000, completed: 80_000 } },
+      parts: [
+        { type: "step-start" },
+        bashPart("c1"),
+        bashPart("c2"),
+        bashPart("c3"),
+        bashPart("c4"),
+        bashPart("c5"),
+        { type: "text", text: "Final answer.", state: "done" },
+        reasoningPart("a thought that arrived after the answer"),
+      ],
+    };
+
+    const markup = renderList([userMessage, assistant]);
+
+    expect(markup).toContain("Worked for 1m 19s");
+    const answer = markup.indexOf("Final answer.");
+    const thought = markup.indexOf("Thought");
+    expect(answer).toBeGreaterThan(-1);
+    expect(thought).toBeGreaterThan(answer);
+  });
+
+  test("keeps interleaved thoughts in their original order across assistant messages", () => {
+    const first: UIMessage = {
+      id: "assistant-5",
+      role: "assistant",
+      metadata: { opencode: { created: 1_000, completed: 40_000 } },
+      parts: [
+        { type: "step-start" },
+        bashPart("c1"),
+        bashPart("c2"),
+        bashPart("c3"),
+        bashPart("c4"),
+        bashPart("c5"),
+        { type: "text", text: "Here is the answer.", state: "done" },
+      ],
+    };
+    const second: UIMessage = {
+      id: "assistant-6",
+      role: "assistant",
+      metadata: { opencode: { created: 41_000, completed: 42_000 } },
+      parts: [
+        reasoningPart("a follow-up thought"),
+        { type: "text", text: "And a follow-up note.", state: "done" },
+      ],
+    };
+
+    const markup = renderList([userMessage, first, second]);
+
+    const answer = markup.indexOf("Here is the answer.");
+    const thought = markup.indexOf("Thought");
+    const followUp = markup.indexOf("And a follow-up note.");
+    expect(answer).toBeGreaterThan(-1);
+    expect(thought).toBeGreaterThan(answer);
+    expect(followUp).toBeGreaterThan(thought);
   });
 });
