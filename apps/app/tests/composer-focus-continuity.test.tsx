@@ -207,7 +207,8 @@ test.each([
   const otherSnapshot = createSnapshot({ type: "busy" }, 1, otherSessionId);
   const interruptionModule = await import("../src/app/lib/opencode-interruption");
   let interruption = Promise.withResolvers<void>();
-  const interrupt = mock((..._args: Parameters<typeof interruptionModule.interruptSessionTurn>) => interruption.promise);
+  const interrupt = mock((...args: Parameters<typeof interruptionModule.interruptSessionTurn>) =>
+    interruption.promise.then(() => args[4]?.onStopped?.()));
   mock.module("@/app/lib/opencode-interruption", () => ({
     ...interruptionModule,
     interruptSessionTurn: interrupt,
@@ -1489,8 +1490,8 @@ test.each([
       expect(container.querySelector('[data-lexical-editor="true"]')?.textContent).toBe("Composer continuation beside queue");
     };
     submission = Promise.withResolvers<CloudMcpSubmissionResult>();
-    const queuedHistory = Promise.withResolvers<OpenworkSessionSnapshot>();
-    const ensureSnapshot = spyOn(queryClient, "ensureQueryData").mockImplementation(() => queuedHistory.promise);
+    const queuedInterruption = Promise.withResolvers<void>();
+    interruption = queuedInterruption;
     const sendsBeforeQueue = sentDrafts.length;
     await act(async () => sendNow());
     expectQueuedSending();
@@ -1499,8 +1500,7 @@ test.each([
     expect(container.querySelector('button[aria-label="Sending..."]')).toBeNull();
     await act(async () => renderSession());
     expectQueuedSending();
-    await act(async () => queuedHistory.resolve(fetchedSnapshot));
-    ensureSnapshot.mockRestore();
+    await act(async () => queuedInterruption.resolve());
     expectQueuedSending();
     expect(sentDrafts).toHaveLength(sendsBeforeQueue + 1);
     expect(sentDrafts.at(-1)?.text).toBe("Promote this queued message");
@@ -1578,7 +1578,7 @@ test.each([
     await act(async () => submission.reject(new PromptAdmissionUnknownError({ messageID: queuedUnknownId })));
     expect(getQueuedDrainState(sessionId).phase).toMatchObject({ kind: "admission_unknown", messageID: queuedUnknownId });
     expect(container.textContent).toContain("It may already be running");
-    expect(useComposerStateStore.getState().queuedDrafts[sessionId]).toBeUndefined();
+    expect(useComposerStateStore.getState().queuedDrafts[sessionId]?.map((item) => item.draft.text)).toEqual(["Uncertain queued message"]);
     expect(container.querySelector('[data-lexical-editor="true"]')?.textContent).toBe("Newer composer edits during queue send");
     await act(async () => {
       useComposerStateStore.getState().appendQueuedDraft(sessionId, queueDraft("Do not retry uncertain admission"));
@@ -1812,7 +1812,7 @@ test("new-task composer keeps stable presentation and preserves submission owner
     expect(container.querySelector('img[alt="photo.png"]')).toBeNull();
     expectPendingHero();
     expect(container.querySelector("[data-attachment-id]")).toBeNull();
-    expect(capturedHandoff?.getContinuation()).toEqual({ draft: "", attachments: [], mentions: {}, pasteParts: [], revertMessageId: null });
+    expect(capturedHandoff?.getContinuation()).toEqual({ draft: "", mode: "prompt", attachments: [], mentions: {}, pasteParts: [], revertMessageId: null });
     expect(capturedHandoff?.submitted.attachments[0]?.file).toBe(attachment.file);
     const submittedImage = capturedHandoff?.submitted.attachments[0];
     expect(submittedImage?.previewUrl).toStartWith("blob:");
