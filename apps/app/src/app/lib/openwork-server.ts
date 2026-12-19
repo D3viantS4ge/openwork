@@ -18,6 +18,7 @@ import { isDesktopRuntime } from "./runtime-env";
 import type { ExecResult, OpencodeConfigFile, WorkspaceInfo, WorkspaceList } from "./desktop";
 import type { DenOrgMarketplace, DenOrgPluginResolved, DenResourceSnapshot } from "./den-types";
 import type { CloudImportedMarketplace, CloudImportedPlugin, CloudImportedProvider } from "../cloud/import-state";
+import type { SessionUsage } from "./session-usage";
 
 export type OpenworkServerCapabilities = {
   skills: { read: boolean; write: boolean; source: "openwork" | "opencode" };
@@ -274,12 +275,13 @@ export type OpenworkSessionSnapshot = {
     | { type: "idle" }
     | { type: "busy" }
     | { type: "retry"; attempt: number; message: string; next: number };
+  subagentUsage?: SessionUsage | null;
 };
 
 // Stored history is independently readable. Missing activity fields are not an
 // observed idle state or an empty todo list; live hydration owns those values.
 export type OpenworkSessionHistory = Pick<OpenworkSessionSnapshot, "session" | "messages">
-  & Partial<Pick<OpenworkSessionSnapshot, "status" | "todos">>;
+  & Partial<Pick<OpenworkSessionSnapshot, "status" | "todos" | "subagentUsage">>;
 
 export type OpenworkPluginItem = {
   spec: string;

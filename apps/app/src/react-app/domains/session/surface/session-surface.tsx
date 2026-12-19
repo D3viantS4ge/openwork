@@ -14,6 +14,7 @@ import { createClient, createPromptMessageID, isPromptAdmissionUnknown, promptAd
 import { createClientV2, isOpencodeV2BaseUrl, v2PromptText } from "@/app/lib/opencode-v2-adapter";
 import * as opencodeSessionNative from "@/app/lib/opencode-session-native";
 import type { NativeSessionSnapshotTarget } from "@/app/lib/opencode-session-native";
+import { mergeSessionUsage } from "@/app/lib/session-usage";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { setThemeMode } from "@/app/theme";
 import { t } from "@/i18n";
@@ -1331,12 +1332,12 @@ export function SessionSurface(props: SessionSurfaceProps) {
         ? await opencodeSessionNative.composeNativeSessionHistoryWithRetry(
           sessionOwner,
           () => snapshotTargetRef.current,
-          { ...window, signal },
+          { ...window, signal, includeSubagentUsage: true },
         )
         : await opencodeSessionNative.composeNativeSessionHistory(
           { opencodeBaseUrl: props.opencodeBaseUrl, token: props.openworkToken },
           props.sessionId,
-          { ...window, signal },
+          { ...window, signal, includeSubagentUsage: true },
         );
       markSessionSnapshotFetchStart(item, startedAt);
       return item;
@@ -1378,6 +1379,10 @@ export function SessionSurface(props: SessionSurfaceProps) {
   const fullSnapshot = snapshotQuery.data?.session.id === props.sessionId ? snapshotQuery.data : null;
   const hasFullHistory = fullSnapshot !== null;
   const currentSnapshot = fullSnapshot ?? openingHistory.snapshot;
+  const statsSession = useMemo(
+    () => mergeSessionUsage(currentSnapshot?.session, currentSnapshot?.subagentUsage),
+    [currentSnapshot?.session, currentSnapshot?.subagentUsage],
+  );
   const archived = Boolean(props.archived || currentSnapshot?.session.time.archived);
   const archiveStateKnown = props.archived !== undefined || currentSnapshot !== null;
   const [restoringArchived, setRestoringArchived] = useState(false);
@@ -3863,7 +3868,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
           mentions={mentions}
           mode={composerMode}
           onModeChange={handleComposerModeChange}
-          stats={currentSnapshot?.session}
+          stats={statsSession}
           contextTokens={contextTokens}
           contextCost={contextCost}
           contextLimit={contextLimit}

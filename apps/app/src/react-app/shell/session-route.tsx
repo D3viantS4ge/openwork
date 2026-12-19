@@ -586,7 +586,7 @@ export function SessionRoute() {
       ...sessionHistoryIdentity({ draftScope: sessionDraftScope, opencodeBaseUrl: endpoint.opencodeBaseUrl, runtimeWorkspaceId: prefetchRuntimeWorkspaceId, sessionId }),
       sessionId,
       authToken: endpoint.token,
-      readSnapshot: (signal, window) => composeNativeSessionHistory(endpoint, sessionId, { ...window, signal }),
+      readSnapshot: (signal, window) => composeNativeSessionHistory(endpoint, sessionId, { ...window, signal, includeSubagentUsage: true }),
     });
     if (cancel) cancelOpeningPrefetchRef.current = cancel;
     return cancel;

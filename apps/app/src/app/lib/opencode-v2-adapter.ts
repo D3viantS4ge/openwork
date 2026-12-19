@@ -381,6 +381,20 @@ function mapV2Session(value: unknown, directory: string | undefined, eventCreate
   const modelID = readString(rawModel, "id");
   const modelProviderID = readString(rawModel, "providerID");
   const modelVariant = readString(rawModel, "variant");
+  const rawTokens = readRecord(source, "tokens");
+  const rawCache = readRecord(rawTokens, "cache");
+  const cost = readNumber(source, "cost");
+  const tokens = rawTokens
+    ? {
+        input: readNumber(rawTokens, "input") ?? 0,
+        output: readNumber(rawTokens, "output") ?? 0,
+        reasoning: readNumber(rawTokens, "reasoning") ?? 0,
+        cache: {
+          read: readNumber(rawCache, "read") ?? 0,
+          write: readNumber(rawCache, "write") ?? 0,
+        },
+      }
+    : undefined;
   const mapped: Session = {
     id,
     slug: readString(source, "slug") ?? id,
@@ -399,6 +413,8 @@ function mapV2Session(value: unknown, directory: string | undefined, eventCreate
     ...(modelID && modelProviderID
       ? { model: { id: modelID, providerID: modelProviderID, ...(modelVariant === undefined ? {} : { variant: modelVariant }) } }
       : {}),
+    ...(cost === undefined ? {} : { cost }),
+    ...(tokens ? { tokens } : {}),
   };
   return mapped;
 }

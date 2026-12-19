@@ -4,7 +4,13 @@ import { closeSessionBrowserTabs } from "./desktop";
 import { createClient, unwrap, type FieldsResult } from "./opencode";
 import { createClientV2, isOpencodeV2BaseUrl } from "./opencode-v2-adapter";
 import type { OpenworkSessionHistory, OpenworkSessionSnapshot } from "./openwork-server";
+import { addSessionUsage, emptySessionUsage, hasSessionUsage, type SessionUsage } from "./session-usage";
 import type { ResolvedWorkspaceEndpoint } from "./workspace-endpoint";
+
+const MAX_SUBAGENT_DEPTH = 8;
+const MAX_SUBAGENT_SESSIONS = 256;
+const V2_SESSION_PAGE_LIMIT = 200;
+const V2_SESSION_PAGE_LIMIT_MAX = 20;
 
 type NativeSessionEndpoint = Pick<ResolvedWorkspaceEndpoint, "opencodeBaseUrl" | "token">;
 type RequestOptions = { signal?: AbortSignal };
@@ -22,6 +28,8 @@ export type NativeSessionOperations = {
   todo: (sessionId: string, options?: RequestOptions) => Promise<FieldsResult<Todo[]>>;
   status: (options?: RequestOptions) => Promise<FieldsResult<Record<string, SessionStatus>>>;
   delete: (sessionId: string, options?: RequestOptions) => Promise<FieldsResult<boolean>>;
+  children?: (sessionId: string, options?: RequestOptions) => Promise<FieldsResult<Session[]>>;
+  list?: (options?: RequestOptions) => Promise<Session[]>;
 };
 
 export type NativeSessionDependencies = {
@@ -58,9 +66,35 @@ function readOwnedSnapshotTarget(
 }
 
 function createNativeOperations(endpoint: NativeSessionEndpoint): NativeSessionOperations {
-  const client = isOpencodeV2BaseUrl(endpoint.opencodeBaseUrl)
-    ? createClientV2(endpoint.opencodeBaseUrl, undefined, { token: endpoint.token })
-    : createClient(endpoint.opencodeBaseUrl, undefined, { mode: "openwork", token: endpoint.token });
+  if (isOpencodeV2BaseUrl(endpoint.opencodeBaseUrl)) {
+    const client = createClientV2(endpoint.opencodeBaseUrl, undefined, { token: endpoint.token });
+    return {
+      get: (sessionId, options) => client.session.get({ sessionID: sessionId }, options),
+      messages: (sessionId, limit, options) => client.session.messages({ sessionID: sessionId, limit }, options),
+      message: (sessionId, messageId, options) => client.session.message({ sessionID: sessionId, messageID: messageId }, options),
+      todo: (sessionId, options) => client.session.todo({ sessionID: sessionId }, options),
+      status: (options) => client.session.status(undefined, options),
+      delete: (sessionId, options) => client.session.delete({ sessionID: sessionId }, options),
+      list: async (options) => {
+        const sessions = new Map<string, Session>();
+        let cursor: string | undefined;
+        for (let page = 0; page < V2_SESSION_PAGE_LIMIT_MAX; page += 1) {
+          const result = await client.listSessionsPage(
+            { limit: V2_SESSION_PAGE_LIMIT, ...(cursor ? { cursor } : {}) },
+            options,
+          );
+          const items = unwrapSessionResult(result, "session_not_found");
+          for (const item of items) sessions.set(item.id, item);
+          const next = result.nextCursor;
+          if (next === undefined || next === null || next === cursor) break;
+          cursor = next;
+        }
+        return [...sessions.values()];
+      },
+    };
+  }
+
+  const client = createClient(endpoint.opencodeBaseUrl, undefined, { mode: "openwork", token: endpoint.token });
   return {
     get: (sessionId, options) => client.session.get({ sessionID: sessionId }, options),
     messages: (sessionId, limit, options) => client.session.messages({ sessionID: sessionId, limit }, options),
@@ -68,6 +102,7 @@ function createNativeOperations(endpoint: NativeSessionEndpoint): NativeSessionO
     todo: (sessionId, options) => client.session.todo({ sessionID: sessionId }, options),
     status: (options) => client.session.status(undefined, options),
     delete: (sessionId, options) => client.session.delete({ sessionID: sessionId }, options),
+    children: (sessionId, options) => client.session.children({ sessionID: sessionId }, options),
   };
 }
 
@@ -115,11 +150,69 @@ export async function getNativeSessionMessages(
   return unwrapSessionResult(result, "session_not_found");
 }
 
+async function collectDescendantUsage(
+  operations: NativeSessionOperations,
+  sessionId: string,
+  options?: RequestOptions,
+): Promise<SessionUsage | null> {
+  const loadChildren = operations.children;
+  const loadSessions = operations.list;
+  if (!loadChildren && !loadSessions) return null;
+
+  let sessionsByParent: Map<string, Session[]> | null = null;
+  if (loadSessions) {
+    try {
+      const sessions = await loadSessions(options);
+      sessionsByParent = new Map();
+      for (const session of sessions) {
+        const parentID = session.parentID?.trim();
+        if (!parentID) continue;
+        const children = sessionsByParent.get(parentID) ?? [];
+        children.push(session);
+        sessionsByParent.set(parentID, children);
+      }
+    } catch (error) {
+      options?.signal?.throwIfAborted();
+      return null;
+    }
+  }
+
+  const childrenOf = async (id: string): Promise<Session[]> => {
+    if (loadChildren) {
+      return unwrapSessionResult(await loadChildren(id, options), "session_not_found");
+    }
+    return sessionsByParent?.get(id) ?? [];
+  };
+
+  const usage = emptySessionUsage();
+  const visited = new Set([sessionId]);
+  const queue: { id: string; depth: number }[] = [{ id: sessionId, depth: 0 }];
+  for (let index = 0; index < queue.length && visited.size <= MAX_SUBAGENT_SESSIONS; index += 1) {
+    const current = queue[index];
+    if (!current || current.depth >= MAX_SUBAGENT_DEPTH) continue;
+    let children: Session[];
+    try {
+      children = await childrenOf(current.id);
+    } catch (error) {
+      options?.signal?.throwIfAborted();
+      continue;
+    }
+    for (const child of children) {
+      if (!child || visited.has(child.id)) continue;
+      visited.add(child.id);
+      if (visited.size > MAX_SUBAGENT_SESSIONS) break;
+      addSessionUsage(usage, child);
+      queue.push({ id: child.id, depth: current.depth + 1 });
+    }
+  }
+  return hasSessionUsage(usage) ? usage : null;
+}
+
 async function readNativeSessionHistory(
   operations: NativeSessionOperations,
   sessionId: string,
-  options?: RequestOptions & { limit?: number; messageIds?: readonly string[] },
-): Promise<Pick<OpenworkSessionSnapshot, "session" | "messages">> {
+  options?: RequestOptions & { limit?: number; messageIds?: readonly string[]; includeSubagentUsage?: boolean },
+): Promise<Pick<OpenworkSessionSnapshot, "session" | "messages" | "subagentUsage">> {
   const readMessages = async () => {
     if (options?.messageIds === undefined) {
       return unwrapSessionResult(await operations.messages(sessionId, options?.limit, options), "session_not_found");
@@ -144,9 +237,12 @@ async function readNativeSessionHistory(
     }));
     return records.flat();
   };
-  const [sessionResult, messages] = await Promise.all([
+  const [sessionResult, messages, subagentUsage] = await Promise.all([
     operations.get(sessionId, options),
     readMessages(),
+    options?.includeSubagentUsage
+      ? collectDescendantUsage(operations, sessionId, options)
+      : Promise.resolve(null),
   ]);
   options?.signal?.throwIfAborted();
   const session = unwrapSessionResult(sessionResult, "session_not_found");
@@ -154,13 +250,13 @@ async function readNativeSessionHistory(
     || record.parts.some((part) => part.sessionID !== sessionId || part.messageID !== record.info.id))) {
     throw new Error("Could not verify the session history owner.");
   }
-  return { session, messages };
+  return { session, messages, ...(subagentUsage ? { subagentUsage } : {}) };
 }
 
 export async function composeNativeSessionHistory(
   endpoint: NativeSessionEndpoint,
   sessionId: string,
-  options?: RequestOptions & { limit?: number; messageIds?: readonly string[] },
+  options?: RequestOptions & { limit?: number; messageIds?: readonly string[]; includeSubagentUsage?: boolean },
   dependencies?: NativeSessionDependencies,
 ): Promise<OpenworkSessionHistory> {
   return readNativeSessionHistory(sessionOperations(endpoint, dependencies), sessionId, options);
@@ -169,7 +265,7 @@ export async function composeNativeSessionHistory(
 export async function composeNativeSessionSnapshot(
   endpoint: NativeSessionEndpoint,
   sessionId: string,
-  options?: RequestOptions & { limit?: number; messageIds?: readonly string[] },
+  options?: RequestOptions & { limit?: number; messageIds?: readonly string[]; includeSubagentUsage?: boolean },
   dependencies?: NativeSessionDependencies,
 ): Promise<OpenworkSessionSnapshot> {
   const operations = sessionOperations(endpoint, dependencies);
@@ -186,9 +282,9 @@ export async function composeNativeSessionSnapshot(
 async function readOwnedNativeSessionWithRetry<T>(
   expectedOwner: string,
   readCurrentTarget: () => NativeSessionSnapshotTarget,
-  options: RequestOptions & { limit?: number; messageIds?: readonly string[] },
+  options: RequestOptions & { limit?: number; messageIds?: readonly string[]; includeSubagentUsage?: boolean },
   dependencies: NativeSessionDependencies | undefined,
-  read: (endpoint: NativeSessionEndpoint, sessionId: string, readOptions: RequestOptions & { limit?: number; messageIds?: readonly string[] }, dependencies?: NativeSessionDependencies) => Promise<T>,
+  read: (endpoint: NativeSessionEndpoint, sessionId: string, readOptions: RequestOptions & { limit?: number; messageIds?: readonly string[]; includeSubagentUsage?: boolean }, dependencies?: NativeSessionDependencies) => Promise<T>,
 ): Promise<T> {
   const signal = options.signal ?? new AbortController().signal;
   const waitForRetry = dependencies?.waitForSnapshotRetry ?? waitForSnapshotRetry;
@@ -220,7 +316,7 @@ async function readOwnedNativeSessionWithRetry<T>(
 export function composeNativeSessionHistoryWithRetry(
   expectedOwner: string,
   readCurrentTarget: () => NativeSessionSnapshotTarget,
-  options: RequestOptions & { limit?: number; messageIds?: readonly string[] },
+  options: RequestOptions & { limit?: number; messageIds?: readonly string[]; includeSubagentUsage?: boolean },
   dependencies?: NativeSessionDependencies,
 ) {
   return readOwnedNativeSessionWithRetry(expectedOwner, readCurrentTarget, options, dependencies, composeNativeSessionHistory);
@@ -229,7 +325,7 @@ export function composeNativeSessionHistoryWithRetry(
 export function composeNativeSessionSnapshotWithRetry(
   expectedOwner: string,
   readCurrentTarget: () => NativeSessionSnapshotTarget,
-  options: RequestOptions & { limit?: number; messageIds?: readonly string[] },
+  options: RequestOptions & { limit?: number; messageIds?: readonly string[]; includeSubagentUsage?: boolean },
   dependencies?: NativeSessionDependencies,
 ) {
   return readOwnedNativeSessionWithRetry(expectedOwner, readCurrentTarget, options, dependencies, composeNativeSessionSnapshot);

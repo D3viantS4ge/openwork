@@ -1523,6 +1523,42 @@ describe("OpenCode v2 client compatibility", () => {
     }
   });
 
+  test("maps a session's cost and token totals", async () => {
+    const originalFetch = globalThis.fetch;
+    const created = 1_788_548_737_221;
+    const time = { created, updated: created + 100 };
+    const session = {
+      id: "ses_usage",
+      title: "Usage",
+      time,
+      cost: 0.13,
+      tokens: { input: 3_100, output: 210, reasoning: 61, cache: { read: 1_110, write: 15 } },
+    };
+    globalThis.fetch = async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      if (request.method === "GET" && request.url.endsWith("/api/session")) {
+        return jsonResponse({ data: [session] });
+      }
+      if (request.method === "GET" && request.url.endsWith("/api/session/ses_usage")) {
+        return jsonResponse({ data: session });
+      }
+      throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+    };
+
+    try {
+      const client = createClientV2("http://opencode.test/opencode2", "/workspace", {});
+      const listed = await client.session.list();
+      expect(listed.data?.[0]).toMatchObject({
+        cost: 0.13,
+        tokens: session.tokens,
+      });
+      const fetched = await client.session.get({ sessionID: "ses_usage" });
+      expect(fetched.data).toEqual(listed.data?.[0]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test.each([undefined, "", "Named session", "Untitled session"])("forwards only the provided title %j when creating a session", async (title) => {
     const originalFetch = globalThis.fetch;
     const bodies: unknown[] = [];
@@ -2203,9 +2239,9 @@ test("v2 provider catalog retains display names and advertised effort without ex
     const models = result.data?.all[0]?.models;
     expect(models?.coding?.variants).toEqual({ low: { reasoningEffort: "low" }, high: { reasoningEffort: "high" }, CustomExact: { thinking: { budgetTokens: 4096 } } });
     if (!models?.coding || !models.standard || !models.builtin) throw new Error("Missing mapped models");
-    expect(getModelBehaviorOptions("lpr_fixture", models.coding).map((option) => option.value)).toEqual(["low", "high", "CustomExact"]);
-    expect(getModelBehaviorOptions("lpr_fixture", models.standard)).toEqual([]);
-    expect(getModelBehaviorOptions("lpr_fixture", models.builtin)).toEqual([]);
+    expect(getModelBehaviorOptions("lpr_fixture", models.coding).map((option) => option.value)).toEqual([null, "none", "low", "high", "CustomExact"]);
+    expect(getModelBehaviorOptions("lpr_fixture", models.standard).map((option) => option.value)).toEqual([null]);
+    expect(getModelBehaviorOptions("lpr_fixture", models.builtin).map((option) => option.value)).toEqual([null]);
     expect(JSON.stringify(result.data)).not.toContain("fixture-private");
   } finally {
     globalThis.fetch = originalFetch;

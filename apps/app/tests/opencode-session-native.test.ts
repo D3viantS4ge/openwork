@@ -62,6 +62,26 @@ function operations(overrides: Partial<NativeSessionOperations> = {}): NativeSes
   };
 }
 
+function usageSession(
+  id: string,
+  parentID: string | undefined,
+  cost: number,
+  tokens: NonNullable<Session["tokens"]>,
+): Session {
+  return {
+    id,
+    slug: id,
+    parentID,
+    projectID: "project-native",
+    directory: "/workspace/native",
+    title: id,
+    version: "1",
+    time: { created: 1, updated: 2 },
+    cost,
+    tokens,
+  };
+}
+
 async function withSessionFetch(
   respond: (request: Request) => Response | Promise<Response>,
   run: (requests: Request[]) => Promise<void>,
@@ -130,6 +150,99 @@ describe("native OpenCode session operations", () => {
     metadata.resolve(result(session));
     expect(await history).toEqual({ session, messages });
     expect(calls).toEqual(["get", window && "messageIds" in window ? "message" : "messages"]);
+  });
+
+  test("rolls v1 descendant usage into the snapshot when requested", async () => {
+    const childA = usageSession("ses_child_a", session.id, 0.04, {
+      input: 400, output: 40, reasoning: 10, cache: { read: 100, write: 5 },
+    });
+    const childB = usageSession("ses_child_b", session.id, 0.06, {
+      input: 600, output: 60, reasoning: 0, cache: { read: 0, write: 0 },
+    });
+    const grandchild = usageSession("ses_grandchild", childA.id, 0.01, {
+      input: 100, output: 10, reasoning: 1, cache: { read: 10, write: 0 },
+    });
+    const children = new Map<string, Session[]>([
+      [session.id, [childA, childB]],
+      [childA.id, [grandchild]],
+    ]);
+    const calls: string[] = [];
+
+    const history = await composeNativeSessionHistory(endpoint, session.id, { includeSubagentUsage: true }, {
+      createOperations: () => operations({
+        children: async (sessionId) => {
+          calls.push(sessionId);
+          return result(children.get(sessionId) ?? []);
+        },
+      }),
+    });
+
+    expect(history.subagentUsage?.cost).toBeCloseTo(0.11);
+    expect(history.subagentUsage?.tokens).toEqual({
+      input: 1_100,
+      output: 110,
+      reasoning: 11,
+      cache: { read: 110, write: 5 },
+    });
+    expect(calls).toEqual([session.id, childA.id, childB.id, grandchild.id]);
+  });
+
+  test("rolls v2 list usage into the snapshot when requested", async () => {
+    const child = usageSession("ses_child", session.id, 0.04, {
+      input: 400, output: 40, reasoning: 10, cache: { read: 100, write: 5 },
+    });
+    const grandchild = usageSession("ses_grandchild", child.id, 0.01, {
+      input: 100, output: 10, reasoning: 1, cache: { read: 10, write: 0 },
+    });
+
+    const history = await composeNativeSessionHistory(endpoint, session.id, { includeSubagentUsage: true }, {
+      createOperations: () => operations({
+        list: async () => [session, child, grandchild],
+      }),
+    });
+
+    expect(history.subagentUsage?.cost).toBeCloseTo(0.05);
+    expect(history.subagentUsage?.tokens).toEqual({
+      input: 500,
+      output: 50,
+      reasoning: 11,
+      cache: { read: 110, write: 5 },
+    });
+  });
+
+  test("does not read descendants unless requested", async () => {
+    let calls = 0;
+    const history = await composeNativeSessionHistory(endpoint, session.id, {}, {
+      createOperations: () => operations({
+        children: async () => {
+          calls += 1;
+          return result([]);
+        },
+      }),
+    });
+
+    expect(history).toEqual({ session, messages });
+    expect(calls).toBe(0);
+  });
+
+  test("keeps the snapshot when descendant usage is unavailable or cyclic", async () => {
+    const unavailable = await composeNativeSessionHistory(endpoint, session.id, { includeSubagentUsage: true }, {
+      createOperations: () => operations({
+        children: async () => { throw new Error("children unavailable"); },
+      }),
+    });
+    expect(unavailable).toEqual({ session, messages });
+
+    const child = usageSession("ses_child", session.id, 0.04, {
+      input: 400, output: 40, reasoning: 10, cache: { read: 100, write: 5 },
+    });
+    const cyclic = await composeNativeSessionHistory(endpoint, session.id, { includeSubagentUsage: true }, {
+      createOperations: () => operations({
+        children: async (sessionId) => result(sessionId === session.id ? [child] : [session]),
+      }),
+    });
+    expect(cyclic.subagentUsage?.cost).toBeCloseTo(0.04);
+    expect(cyclic.subagentUsage?.tokens.input).toBe(400);
   });
 
   test("history-only reads reject mismatched metadata, messages, and parts", async () => {

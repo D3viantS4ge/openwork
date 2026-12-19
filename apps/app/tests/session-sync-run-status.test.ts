@@ -606,6 +606,48 @@ describe("session run status ordering", () => {
     cleanup();
   });
 
+  test("preserves subagent usage when a live session update arrives", () => {
+    const { input, cleanup, releaseSession } = createTestSync();
+    const queryClient = getReactQueryClient();
+    const subagentUsage = {
+      cost: 0.11,
+      tokens: { input: 1_100, output: 110, reasoning: 11, cache: { read: 110, write: 5 } },
+    };
+    const snapshot = createSnapshot({ type: "busy" });
+    queryClient.setQueryData(snapshotKey(workspaceId, sessionId), {
+      ...snapshot,
+      session: {
+        ...snapshot.session,
+        cost: 0.02,
+        tokens: { input: 2_000, output: 100, reasoning: 50, cache: { read: 1_000, write: 10 } },
+      },
+      subagentUsage,
+    });
+
+    __applySessionSyncEventForTest(input, {
+      type: "session.updated",
+      properties: {
+        sessionID: sessionId,
+        info: {
+          id: sessionId,
+          cost: 0.03,
+          tokens: { input: 2_100, output: 120, reasoning: 60, cache: { read: 1_010, write: 12 } },
+          time: { created: 1, updated: 2 },
+        },
+      },
+    });
+
+    const updated = queryClient.getQueryData<OpenworkSessionHistory>(snapshotKey(workspaceId, sessionId));
+    expect(updated?.session.cost).toBe(0.03);
+    expect(updated?.session.tokens).toEqual({
+      input: 2_100, output: 120, reasoning: 60, cache: { read: 1_010, write: 12 },
+    });
+    expect(updated?.subagentUsage).toEqual(subagentUsage);
+
+    releaseSession();
+    cleanup();
+  });
+
   test("clears the busy status cache when a run errors without a following idle", () => {
     const statusUpdates: SessionStatus[] = [];
     const input = {
