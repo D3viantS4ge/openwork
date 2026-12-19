@@ -75,6 +75,14 @@ import {
   nextObservationProbeAt,
   subscribeQueuedDrain,
 } from "./queued-drain-machine";
+import {
+  clearPendingSteers,
+  getPendingSteers,
+  recordPendingSteer,
+  removePendingSteer,
+  removePendingSteersThrough,
+  resolveEmptyComposerSubmit,
+} from "./pending-steers";
 import { DevProfiler } from "@/react-app/shell/dev-profiler";
 import { PaperGrainGradient } from "@openwork/ui/react";
 import { useShellConfig } from "@/react-app/shell/shell-config";
@@ -663,6 +671,24 @@ export type SessionSurfaceProps = {
   environmentRuntimeKey?: string | null;
   onApplyEnvironmentChanges?: () => Promise<ApplyEnvironmentChangesResult>;
 };
+
+type HandleSendResult = "sent" | "accepted" | "blocked" | "cancelled" | "unknown" | "failed";
+
+type HandleSendOptions = {
+  onSubmitted?: (submitted: {
+    draft: ComposerDraft & { messageId: string };
+    composer: ComposerSessionState;
+  }) => void;
+  onResult?: (result: { outcome: HandleSendResult; messageId: string }) => void;
+};
+
+function steerHasAssistantReply(
+  snapshot: { messages: readonly { info: { role: string; parentID?: string | null } }[] } | null | undefined,
+  messageId: string,
+) {
+  return Boolean(snapshot?.messages.some(({ info }) =>
+    info.role === "assistant" && info.parentID === messageId));
+}
 
 function messageToReadableText(message: UIMessage) {
   const header = message.role === "user" ? "You" : message.role === "assistant" ? "OpenWork" : message.role;
@@ -1756,6 +1782,17 @@ export function SessionSurface(props: SessionSurfaceProps) {
       .filter((item) => !remainingPendingMessages.some((remaining) => remaining.draft === item.draft))
       .flatMap((item) => item.draft.attachments));
   }, [pendingMessages, sessionOwner, remainingPendingMessages]);
+  // A steer stops being pending as soon as the engine answers it (or answers a
+  // later steer that batched it). Clear it and any earlier steer from the
+  // promotion list; later steers may still be waiting for their own boundary.
+  useEffect(() => {
+    if (!currentSnapshot) return;
+    for (const { info } of currentSnapshot.messages) {
+      if (info.role === "assistant" && typeof info.parentID === "string") {
+        removePendingSteersThrough(props.sessionId, info.parentID);
+      }
+    }
+  }, [currentSnapshot, props.sessionId]);
   const renderedMessages = useDisplayedMessages({
     messages: pendingReconciliation.messages,
     extraMessages: evalMarkdownMessages,
@@ -2381,7 +2418,10 @@ export function SessionSurface(props: SessionSurfaceProps) {
 
   // Initial send (agent idle) and explicit "Steer" follow-up (agent busy)
   // share the same immediate path.
-  const handleSend = useCallback(async (sourceComposer?: ComposerSessionState) => {
+  const handleSend = useCallback(async (
+    sourceComposer?: ComposerSessionState,
+    options: HandleSendOptions = {},
+  ) => {
     if (archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
     if ([...pendingSendsRef.current.values()].some((pending) => pending.owner === sessionOwner)) return;
     const generation = getQueuedSendGeneration(props.sessionId);
@@ -2402,6 +2442,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
     // Immediate sends and queued sends share the same slot across all panes.
     dispatchQueuedDrain(props.sessionId, { type: "user_retry" });
     if (!claimQueuedSend(props.sessionId, nextDraft.messageId, true)) return;
+    options.onSubmitted?.({ draft: nextDraft, composer: savedComposer });
     for (const attachment of sentAttachments) {
       if (attachment.kind === "image" && !attachment.previewUrl && !attachment.restoredFilePart) {
         attachment.previewUrl = URL.createObjectURL(attachment.file);
@@ -2469,6 +2510,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
     if (sentAttachments.length) setAttachmentsUploading(true);
     try {
       const result = await sendDraft(nextDraft, nextDraft.messageId, markPrepared);
+      options.onResult?.({ outcome: result.outcome, messageId: nextDraft.messageId });
       if (result.outcome === "blocked" || result.outcome === "cancelled") {
         restore();
         return;
@@ -2483,6 +2525,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
         } }));
       }
     } catch (error) {
+      options.onResult?.({ outcome: "failed", messageId: nextDraft.messageId });
       restore();
       if (nextDraft.mode === "shell") {
         const message = error instanceof Error ? error.message : "";
@@ -2517,8 +2560,26 @@ export function SessionSurface(props: SessionSurfaceProps) {
 
   const handleSteer = useCallback(async () => {
     setSteering(true);
-    await handleSend();
-  }, [handleSend]);
+    await handleSend(undefined, {
+      onSubmitted: ({ draft, composer }) => {
+        // V2 assigns its own inbox ID; the client message ID is not the
+        // revert target. Keep this promotion path on v1 until v2 exposes a
+        // stable pending-steer identity.
+        if (isOpencodeV2BaseUrl(props.opencodeBaseUrl)) return;
+        recordPendingSteer(props.sessionId, {
+          messageId: draft.messageId,
+          draft,
+          composer,
+          sentAt: Date.now(),
+        });
+      },
+      onResult: ({ outcome, messageId }) => {
+        if (outcome === "blocked" || outcome === "cancelled" || outcome === "failed") {
+          removePendingSteer(props.sessionId, messageId);
+        }
+      },
+    });
+  }, [handleSend, props.opencodeBaseUrl, props.sessionId]);
 
   const handleRetryCloudSubmission = useCallback(() => {
     if (draft.trim() || attachments.length > 0) {
@@ -2605,6 +2666,43 @@ export function SessionSurface(props: SessionSurfaceProps) {
     sendDraft,
     sendingQueued,
   ]);
+
+  // Empty-composer Cmd/Ctrl+Enter: promote the last pending steer by resending
+  // it through the same revert-and-replace path as message editing. Earlier
+  // steers stay in history and are included in the new run, so all pending
+  // steers flush immediately. With no pending steer, send the oldest queued
+  // follow-up instead.
+  const handleEmptyComposerSubmit = useCallback(() => {
+    if (archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
+    let pendingSteers = isOpencodeV2BaseUrl(props.opencodeBaseUrl)
+      ? []
+      : getPendingSteers(props.sessionId);
+    const lastSteer = pendingSteers[pendingSteers.length - 1];
+    // The snapshot effect clears answered steers asynchronously; do not revert
+    // one that the engine has already answered if the key arrives in between.
+    if (lastSteer && steerHasAssistantReply(currentSnapshot, lastSteer.messageId)) {
+      removePendingSteersThrough(props.sessionId, lastSteer.messageId);
+      pendingSteers = getPendingSteers(props.sessionId);
+    }
+    const target = resolveEmptyComposerSubmit(
+      pendingSteers,
+      getComposerQueuedDrafts(useComposerStateStore.getState(), props.sessionId),
+    );
+    if (!target) return;
+    if (target.kind === "queue") {
+      void sendQueuedDraftNow(target.item.id);
+      return;
+    }
+    const sourceComposer: ComposerSessionState = {
+      ...target.steer.composer,
+      revertMessageId: target.steer.messageId,
+    };
+    void handleSend(sourceComposer, {
+      onResult: ({ outcome }) => {
+        if (outcome === "sent" || outcome === "accepted") clearPendingSteers(props.sessionId);
+      },
+    });
+  }, [archived, archiveStateKnown, currentSnapshot, handleSend, props.opencodeBaseUrl, props.sessionId, sendQueuedDraftNow]);
 
   const handleAbort = useCallback(async () => {
     if (pendingStopsRef.current.has(sessionOwner)) return;
@@ -3420,6 +3518,10 @@ export function SessionSurface(props: SessionSurfaceProps) {
 
   const handleEditUserMessage = useCallback((message: UIMessage) => {
     if (archived) return;
+    // Editing a pending steer takes over the promotion path: the person is
+    // resending it themselves, so the empty-composer shortcut must not also
+    // try to promote the same message.
+    removePendingSteer(props.sessionId, message.id);
     // Clicking the prompt already being edited cancels the edit target. Keep
     // the restored text and attachments as an ordinary draft so sending it
     // appends a new prompt instead of reverting and replacing history.
@@ -3769,6 +3871,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
         onSend={() => handleSend()}
         onSteer={handleSteer}
         onQueue={handleQueue}
+        onEmptyComposerSubmit={handleEmptyComposerSubmit}
         onStop={async () => { await handleAbort(); }}
         busy={chatStreaming}
         stopping={stopping}

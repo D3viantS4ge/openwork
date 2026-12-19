@@ -68,6 +68,8 @@ type ComposerProps = {
   onSend: () => void | Promise<void>;
   onSteer: () => void | Promise<void>;
   onQueue: () => void | Promise<void>;
+  /** Modified Enter with an empty composer: promote a pending steer or send the oldest queued follow-up. */
+  onEmptyComposerSubmit?: () => void | Promise<void>;
   onStop: () => void | Promise<void>;
   busy: boolean;
   stopping?: boolean;
@@ -337,6 +339,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   // - Mobile: Enter inserts a newline and the action button is Stop while
   //   busy, so touch-only users send the follow-up once the agent finishes.
   // - Cmd/Ctrl+Enter sends immediately (the agent adjusts mid-task, aka "steer").
+  // - Cmd/Ctrl+Enter with an empty composer promotes a pending steer or sends
+  //   the oldest queued follow-up.
   // - Escape arms a "Hit Escape again to stop the agent" prompt for 3s;
   //   a second Escape within that window stops the agent.
   const [escapeArmed, setEscapeArmed] = useState(false);
@@ -404,12 +408,17 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   // busy Enter queues until the agent finishes, and Cmd/Ctrl+Enter steers.
   // On mobile plain Enter never reaches here — the editor inserts a newline —
   // but Cmd/Ctrl+Enter still steers for hardware keyboards.
+  // On an empty composer, Cmd/Ctrl+Enter promotes a pending steer or sends
+  // the oldest queued follow-up; plain Enter stays inert.
   // In shell mode the command always runs without the LLM: submit immediately
   // when idle, otherwise queue it like any other follow-up.
   const handleEditorSubmit = useCallback((options: { queue: boolean }) => {
-    const hasContent = props.draft.trim().length > 0 || props.attachments.length > 0;
-    if (!hasContent) return;
     if (props.submissionPreparing) return;
+    const hasContent = props.draft.trim().length > 0 || props.attachments.length > 0;
+    if (!hasContent) {
+      if (options.queue) void props.onEmptyComposerSubmit?.();
+      return;
+    }
     if (props.mode === "shell") {
       if (props.busy) void props.onQueue();
       else void props.onSend();
@@ -421,7 +430,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       return;
     }
     void props.onSend();
-  }, [props.busy, props.draft, props.attachments, props.mode, props.onSend, props.onSteer, props.onQueue, props.submissionPreparing]);
+  }, [props.busy, props.draft, props.attachments, props.mode, props.onSend, props.onSteer, props.onQueue, props.onEmptyComposerSubmit, props.submissionPreparing]);
 
   const slashEnabled = props.mode !== "shell";
   const wholeDraftSlashQuery = slashEnabled ? getSlashCommandQuery(props.draft) : null;

@@ -23,6 +23,7 @@ import { useSessionActivityStore } from "../status/session-activity-store";
 import { getComposerQueuedDrafts, useComposerStateStore } from "../surface/composer-state-store";
 import { composerAutoSendScopeKey, consumeComposerAutoSend, hasComposerAutoSend } from "../surface/composer-auto-send";
 import { dispatchQueuedDrain, getQueuedDrainState, hasPendingQueuedAdmission } from "../surface/queued-drain-machine";
+import { clearPendingSteers } from "../surface/pending-steers";
 import { clearQueuedSendContext } from "../sync/queued-send-context";
 import { isOrphanedInteraction, terminalToolCallIds } from "../sync/orphaned-interactions";
 import { applySessionArchived } from "../sync/session-sync";
@@ -167,6 +168,7 @@ export function useSessionArchive(input: {
       }
       dispatchQueuedDrain(id, { type: "queue_cleared" });
       useComposerStateStore.getState().clearQueuedDrafts(id);
+      clearPendingSteers(id);
     };
     const stop = (id: string) => {
       const phase = getQueuedDrainState(id).phase;

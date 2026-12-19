@@ -39,6 +39,7 @@ mock.module("../src/react-app/domains/session/surface/composer/app-mentions", ()
 
 const { ReactSessionComposer } = await import("../src/react-app/domains/session/surface/composer/composer");
 const { QueuedMessagesPanel } = await import("../src/react-app/domains/session/modals/queued-messages-panel");
+const lexical = await import("lexical");
 const defaultAgents = [{ name: "openwork", mode: "primary", options: {}, permission: [] }];
 
 const queuedText = "Queued first line\nQueued second line";
@@ -58,6 +59,8 @@ async function mounted() {
   document.body.append(container);
   const root = createRoot(container);
   const onStop = mock(() => {});
+  const onSteer = mock(() => {});
+  const onEmptyComposerSubmit = mock(() => {});
   let currentDraft = "";
   let currentMode: "prompt" | "shell" = "prompt";
 
@@ -90,8 +93,9 @@ async function mounted() {
       mentions={{}}
       onDraftChange={updateDraft}
       onSend={() => {}}
-      onSteer={() => {}}
+      onSteer={onSteer}
       onQueue={() => {}}
+      onEmptyComposerSubmit={onEmptyComposerSubmit}
       onStop={onStop}
       busy={true}
       steering={false}
@@ -127,6 +131,16 @@ async function mounted() {
   await act(async () => root.render(<Harness />));
   const editor = container.querySelector<HTMLElement>('[contenteditable="true"][data-lexical-editor="true"]');
   if (!editor) throw new Error("Composer editor did not mount");
+  const lexicalEditor = lexical.getNearestEditorFromDOMNode(editor);
+  if (!lexicalEditor) throw new Error("Composer Lexical editor is unavailable");
+
+  const selectEditor = async () => {
+    await act(async () => {
+      lexicalEditor.update(() => {
+        lexical.$getRoot().selectEnd();
+      }, { discrete: true });
+    });
+  };
 
   const openQueuedEditor = async () => {
     const editButton = container.querySelector<HTMLButtonElement>('button[title="Edit queued message"]');
@@ -141,9 +155,12 @@ async function mounted() {
   return {
     container,
     editor,
+    selectEditor,
     openQueuedEditor,
     draft: () => currentDraft,
     onStop,
+    onSteer,
+    onEmptyComposerSubmit,
     async close() {
       await act(async () => root.unmount());
       container.remove();
@@ -183,6 +200,36 @@ test("Escape in a queued message editor cancels editing without arming the compo
     expect(composer.container.querySelector("[data-composer-stop-confirmation]")).toBeNull();
     expect(composer.onStop).not.toHaveBeenCalled();
     expect(composer.container.querySelector('textarea[aria-label="Edit queued message"]')).toBeNull();
+  } finally { await composer.close(); }
+});
+
+test("Ctrl+Enter on an empty composer promotes instead of steering", async () => {
+  const composer = await mounted();
+  try {
+    await composer.selectEditor();
+    const submit = new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true });
+    await act(async () => composer.editor.dispatchEvent(submit));
+
+    expect(composer.onEmptyComposerSubmit).toHaveBeenCalledTimes(1);
+    expect(composer.onSteer).not.toHaveBeenCalled();
+  } finally { await composer.close(); }
+});
+
+test("Ctrl+Enter with text still steers", async () => {
+  const composer = await mounted();
+  try {
+    await composer.selectEditor();
+    await act(async () => composer.editor.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
+    ));
+    expect(composer.draft()).toBe("Previous prompt");
+
+    await composer.selectEditor();
+    const submit = new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true });
+    await act(async () => composer.editor.dispatchEvent(submit));
+
+    expect(composer.onSteer).toHaveBeenCalledTimes(1);
+    expect(composer.onEmptyComposerSubmit).not.toHaveBeenCalled();
   } finally { await composer.close(); }
 });
 
