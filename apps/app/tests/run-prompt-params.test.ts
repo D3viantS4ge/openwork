@@ -49,6 +49,13 @@ describe("parseRunPromptRequest", () => {
     expect(result?.overrides.model).toEqual({ providerID: "openrouter", modelID: "a/b" });
   });
 
+  test("parses hidden=true only for the exact true value", () => {
+    expect(parseRunPromptRequest("?message=hi&hidden=true")?.hidden).toBe(true);
+    expect(parseRunPromptRequest("?message=hi&hidden=false")?.hidden).toBeUndefined();
+    expect(parseRunPromptRequest("?message=hi&hidden=1")?.hidden).toBeUndefined();
+    expect(parseRunPromptRequest("?message=hi")?.hidden).toBeUndefined();
+  });
+
 });
 
 const buildAgent = {

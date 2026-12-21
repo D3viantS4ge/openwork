@@ -20,7 +20,7 @@ import { canCreateWorkspaces } from "@/app/lib/workspace-creation-policy";
 import { describeCreateWorkspaceError } from "@/app/lib/workspace-create-error";
 import { createClient, isPromptAdmissionUnknown, unwrap } from "@/app/lib/opencode";
 import { createClientV2, isOpencodeV2BaseUrl, v2PromptText, V2_SESSION_ARCHIVE_UNAVAILABLE } from "@/app/lib/opencode-v2-adapter";
-import { abortSessionSafe, forkSession, listCommands, revertSession, setSessionArchived, shellInSession, unrevertSession } from "@/app/lib/opencode-session";
+import { abortSessionSafe, forkSession, listCommands, revertSession, setSessionArchived, setSessionHidden, shellInSession, unrevertSession } from "@/app/lib/opencode-session";
 import { composeNativeSessionHistory, getNativeSessionMessages } from "@/app/lib/opencode-session-native";
 import { prefetchOpeningSessionHistory, sessionHistoryIdentity } from "@/react-app/domains/session/surface/session-history";
 import { sendSessionCommand, sessionWorkHeld } from "@/app/lib/opencode-interruption";
@@ -2353,6 +2353,7 @@ export function SessionRoute() {
     workspaceId: string,
     openAs: "primary" | "split",
     source: "new_task" | "new_split" = openAs === "split" ? "new_split" : "new_task",
+    options?: { hidden?: boolean },
   ): Promise<string | null> => {
     const agent = newTaskAgent;
     const sideChatOwner = openAs === "split" ? useWorkbenchStore.getState().primary : null;
@@ -2378,7 +2379,11 @@ export function SessionRoute() {
       // and used to surface as a dead-end "unavailable" toast that only Cmd+R
       // seemed to fix. Retry transient failures with a visible countdown first.
       const session = await withTransientEngineRetry({
-        load: () => createRouteSession(endpoint, workspace.path?.trim() || undefined),
+        load: () => createRouteSession(
+          endpoint,
+          workspace.path?.trim() || undefined,
+          options?.hidden ? { hidden: true } : undefined,
+        ),
         retryDelaysMs: TASK_CREATE_RETRY_DELAYS_MS,
         onRetry: (attempt) => {
           const notice = describeTaskCreateRetry({ developerMode, attempt, attempts });
@@ -2442,7 +2447,7 @@ export function SessionRoute() {
         description: failure.description,
         action: {
           label: "Retry",
-          onClick: () => void handleCreateTaskInWorkspaceWithOpenMode(workspaceId, openAs, source),
+          onClick: () => void handleCreateTaskInWorkspaceWithOpenMode(workspaceId, openAs, source, options),
         },
         // A blue/green reload brings up a fresh engine without killing live
         // sessions; the full desktop restart stays a last resort elsewhere.
@@ -2452,7 +2457,7 @@ export function SessionRoute() {
                 label: t("session.engine_reload_action"),
                 onClick: () => {
                   void reloadEngineWithDesktopFallback(endpoint.client, endpoint.workspaceId)
-                    .then(() => handleCreateTaskInWorkspaceWithOpenMode(workspaceId, openAs, source))
+                    .then(() => handleCreateTaskInWorkspaceWithOpenMode(workspaceId, openAs, source, options))
                     .catch(() => undefined);
                 },
               },
@@ -2473,10 +2478,10 @@ export function SessionRoute() {
     }
   }, [applyLastUsedModelToSession, developerMode, endpointForWorkspace, loading, navigateToWorkspaceSession, newTaskAgent, refreshCloudProviderSync, refreshRouteState, rememberPendingCreatedSession, retryingWorkspaceIds, selectedWorkspaceId, workspaces]);
 
-  const handleCreateTaskInWorkspace = useCallback((workspaceId: string): Promise<string | null> => {
+  const handleCreateTaskInWorkspace = useCallback((workspaceId: string, options?: { hidden?: boolean }): Promise<string | null> => {
     const { focusedPane, secondary } = useWorkbenchStore.getState();
     const openAs = focusedPane === "secondary" && secondary ? "split" : "primary";
-    return handleCreateTaskInWorkspaceWithOpenMode(workspaceId, openAs, "new_task");
+    return handleCreateTaskInWorkspaceWithOpenMode(workspaceId, openAs, "new_task", options);
   }, [handleCreateTaskInWorkspaceWithOpenMode]);
 
   const handleCreateSplitTaskInWorkspace = useCallback(
@@ -2490,6 +2495,7 @@ export function SessionRoute() {
       prompt: string,
       attachments?: ComposerAttachment[],
       overrides?: RunPromptOverrides,
+      options?: { hidden?: boolean },
     ): Promise<string | null> => {
       const workspace = workspaces.find((item) => item.id === workspaceId);
       if (!workspace) return null;
@@ -2502,7 +2508,10 @@ export function SessionRoute() {
       );
       try {
         let session = unwrap(
-          await workspaceClient.session.create({ directory: workspace.path?.trim() || undefined }),
+          await workspaceClient.session.create({
+            directory: workspace.path?.trim() || undefined,
+            ...(options?.hidden ? { metadata: { hidden: true } } : {}),
+          }),
         );
         if (workspaceId === selectedWorkspaceId) {
           void refreshCloudProviderSync("new_chat");
@@ -2536,7 +2545,7 @@ export function SessionRoute() {
         return session.id;
       } catch {
         // Fall back to normal task creation without prompt
-        return await handleCreateTaskInWorkspace(workspaceId);
+        return await handleCreateTaskInWorkspace(workspaceId, options);
       }
     },
     [
@@ -2574,6 +2583,29 @@ export function SessionRoute() {
 
     const applyRequest = (resolvedOverrides: RunPromptOverrides) => {
       if (selectedSessionId) {
+        if (request.hidden) {
+          const endpoint = endpointForWorkspace(selectedWorkspace);
+          if (endpoint?.token) {
+            const createEngineClient = isOpencodeV2BaseUrl(endpoint.opencodeBaseUrl) ? createClientV2 : createClient;
+            const engineClient = createEngineClient(
+              endpoint.opencodeBaseUrl,
+              selectedWorkspaceRoot || undefined,
+              { token: endpoint.token, mode: "openwork" },
+            );
+            void setSessionHidden(engineClient, selectedSessionId, true)
+              .then(() => {
+                setSessionsByWorkspaceId((current) => ({
+                  ...current,
+                  [selectedWorkspaceId]: (current[selectedWorkspaceId] ?? []).map((session) =>
+                    session.id === selectedSessionId
+                      ? { ...session, metadata: { ...(session.metadata ?? {}), hidden: true } }
+                      : session,
+                  ),
+                }));
+              })
+              .catch((error) => console.warn("[run] failed to mark session hidden", error));
+          }
+        }
         // Existing session: apply overrides, then queue the message so it runs
         // immediately when idle and queues (like Enter) when the agent is busy.
         if (hasOverrides) applyRunPromptOverrides(selectedSessionId, resolvedOverrides);
@@ -2588,7 +2620,13 @@ export function SessionRoute() {
         navigateToWorkspaceSession(selectedWorkspaceId, selectedSessionId, { replace: true });
         return;
       }
-      void createTaskWithPrompt(selectedWorkspaceId, message, undefined, hasOverrides ? resolvedOverrides : undefined);
+      void createTaskWithPrompt(
+        selectedWorkspaceId,
+        message,
+        undefined,
+        hasOverrides ? resolvedOverrides : undefined,
+        request.hidden ? { hidden: true } : undefined,
+      );
     };
 
     if (!overrides.agent) {

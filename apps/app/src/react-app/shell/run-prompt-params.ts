@@ -27,6 +27,7 @@ export type RunPromptAgentInfo = {
 export type RunPromptRequest = {
   message: string;
   overrides: RunPromptOverrides;
+  hidden?: boolean;
 };
 
 /**
@@ -49,8 +50,9 @@ export function parseRunPromptRequest(search: string): RunPromptRequest | null {
   if (agentParam) overrides.agent = agentParam;
   const variantParam = params.get("variant")?.trim();
   if (variantParam) overrides.variant = variantParam;
+  const hidden = params.get("hidden") === "true";
 
-  return { message, overrides };
+  return { message, overrides, ...(hidden ? { hidden: true } : {}) };
 }
 
 function agentModelRef(agent: RunPromptAgentInfo): ModelRef | null {

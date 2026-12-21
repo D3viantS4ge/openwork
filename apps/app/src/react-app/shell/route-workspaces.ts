@@ -78,16 +78,25 @@ async function routeSessionEndpoint(endpoint: ResolvedWorkspaceEndpoint): Promis
 export async function createRouteSessionOnEngine(
   endpoint: ResolvedWorkspaceEndpoint,
   directory?: string,
+  metadata?: Record<string, unknown>,
 ): Promise<{ session: Session; endpoint: ResolvedWorkspaceEndpoint }> {
   const native = await routeSessionEndpoint(endpoint);
   const client = isOpencodeV2BaseUrl(native.opencodeBaseUrl)
     ? createClientV2(native.opencodeBaseUrl, directory, { token: native.token })
     : createClient(native.opencodeBaseUrl, directory, { token: native.token, mode: "openwork" });
-  return { session: unwrap(await client.session.create({ directory })), endpoint: native };
+  const session = unwrap(await client.session.create({
+    directory,
+    ...(metadata === undefined ? {} : { metadata }),
+  }));
+  return { session, endpoint: native };
 }
 
-export async function createRouteSession(endpoint: ResolvedWorkspaceEndpoint, directory?: string): Promise<Session> {
-  return (await createRouteSessionOnEngine(endpoint, directory)).session;
+export async function createRouteSession(
+  endpoint: ResolvedWorkspaceEndpoint,
+  directory?: string,
+  metadata?: Record<string, unknown>,
+): Promise<Session> {
+  return (await createRouteSessionOnEngine(endpoint, directory, metadata)).session;
 }
 
 /** Sidebar creation starts a main conversation, independent of side-chat focus. */

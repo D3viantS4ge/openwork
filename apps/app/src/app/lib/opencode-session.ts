@@ -102,14 +102,39 @@ export async function revertSession(
 }
 
 /**
+ * Hide or unhide a session in workspace sidebar lists via metadata.hidden.
+ * Preserves any other metadata on the session.
+ */
+export async function setSessionHidden(
+  client: Client,
+  sessionID: string,
+  hidden: boolean,
+): Promise<Session> {
+  const session = unwrap(await client.session.get({ sessionID })) as Session;
+  const metadata: Record<string, unknown> = { ...(session.metadata ?? {}) };
+  if (hidden) {
+    metadata.hidden = true;
+  } else {
+    delete metadata.hidden;
+  }
+  return unwrap(await client.session.update({ sessionID, metadata })) as Session;
+}
+
+/**
  * Fork a session at a specific message, creating a new session branch.
+ * OpenCode copies all source metadata onto the fork; hidden sessions must
+ * produce a visible branch, so strip the hidden marker when present.
  */
 export async function forkSession(
   client: Client,
   sessionID: string,
   messageID?: string,
 ): Promise<Session> {
-  return unwrap(await client.session.fork({ sessionID, messageID })) as Session;
+  const forked = unwrap(await client.session.fork({ sessionID, messageID })) as Session;
+  if (forked.metadata && Object.prototype.hasOwnProperty.call(forked.metadata, "hidden")) {
+    return await setSessionHidden(client, forked.id, false);
+  }
+  return forked;
 }
 
 /**

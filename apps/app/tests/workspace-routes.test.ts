@@ -72,6 +72,34 @@ describe("workspace session mutations", () => {
     });
   }
 
+  test("passes create metadata through the v1 session create body", async () => {
+    const originalFetch = globalThis.fetch;
+    let createBody: unknown;
+    globalThis.fetch = async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (path === "/experimental/engine-v2-preview/status") {
+        return Response.json({ message: "not found" }, { status: 404 });
+      }
+      if (request.method === "POST") {
+        createBody = await request.json();
+        return Response.json({ id: "ses_hidden", title: "Hidden", time: { created: 1, updated: 1 } });
+      }
+      return new Response(null, { status: 404 });
+    };
+    try {
+      const endpoint = resolveWorkspaceEndpoint({ id: "ws_existing", workspaceType: "local" }, {
+        baseUrl: "http://owner.test", token: "fixture-token",
+      });
+      if (!endpoint) throw new Error("Workspace endpoint missing");
+      const session = await createRouteSession(endpoint, "/existing", { hidden: true });
+      expect(session.id).toBe("ses_hidden");
+      expect(createBody).toEqual({ metadata: { hidden: true } });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("a failed routing read cannot silently mutate a v1 session", async () => {
     const originalFetch = globalThis.fetch;
     const methods: string[] = [];
