@@ -533,6 +533,10 @@ export function stabilizeRouteWorkspaceOrder(
   };
 }
 
+export function isHiddenWorkspaceSession(session: Pick<RouteSession, "metadata">): boolean {
+  return session.metadata?.hidden === true;
+}
+
 export function toSessionGroups(
   workspaces: RouteWorkspace[],
   sessionsByWorkspaceId: Record<string, RouteSession[]>,
@@ -541,7 +545,7 @@ export function toSessionGroups(
 ): WorkspaceSessionGroup[] {
   return workspaces.map((workspace) => ({
     workspace,
-    sessions: sessionsByWorkspaceId[workspace.id] ?? [],
+    sessions: (sessionsByWorkspaceId[workspace.id] ?? []).filter((session) => !isHiddenWorkspaceSession(session)),
     status: loadingWorkspaceIds.has(workspace.id)
       ? "loading"
       : errorsByWorkspaceId[workspace.id]

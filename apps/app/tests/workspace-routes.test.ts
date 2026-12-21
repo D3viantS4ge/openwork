@@ -9,6 +9,8 @@ import {
   readRouteSessionsWithRetry,
   refreshRouteWorkspaceListState,
   stabilizeRouteWorkspaceOrder,
+  toSessionGroups,
+  type RouteSession,
 } from "../src/react-app/shell/route-workspaces";
 import {
   createRouteWorkspaceLoadCoalescer,
@@ -436,5 +438,63 @@ describe("workspace route list merging", () => {
       "workspace-alpha",
       "workspace-beta",
     ]);
+  });
+});
+
+
+describe("workspace sidebar hidden sessions", () => {
+  const workspace = {
+    id: "workspace-hidden",
+    name: "Hidden workspace",
+    path: "/tmp/hidden",
+    workspaceType: "local" as const,
+    displayNameResolved: "Hidden workspace",
+  };
+  const session = (id: string, metadata?: Record<string, unknown>): RouteSession => ({
+    id,
+    slug: id,
+    projectID: "project-hidden",
+    directory: workspace.path,
+    title: id,
+    version: "1",
+    time: { created: 1, updated: 2 },
+    ...(metadata === undefined ? {} : { metadata }),
+  });
+
+  test("filters sessions whose metadata.hidden is true", () => {
+    const groups = toSessionGroups(
+      [workspace],
+      {
+        [workspace.id]: [
+          session("visible"),
+          session("hidden", { hidden: true }),
+          session("visible-flag", { hidden: false }),
+          session("unrelated", { other: true }),
+        ],
+      },
+      {},
+      new Set(),
+    );
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0]?.sessions.map((entry) => entry.id)).toEqual([
+      "visible",
+      "visible-flag",
+      "unrelated",
+    ]);
+    expect(groups[0]?.status).toBe("ready");
+  });
+
+  test("keeps a ready workspace with an empty list when every session is hidden", () => {
+    const groups = toSessionGroups(
+      [workspace],
+      { [workspace.id]: [session("hidden", { hidden: true })] },
+      {},
+      new Set(),
+    );
+
+    expect(groups[0]?.sessions).toEqual([]);
+    expect(groups[0]?.status).toBe("ready");
+    expect(groups[0]?.error).toBeUndefined();
   });
 });
