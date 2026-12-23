@@ -136,7 +136,6 @@ export function buildOpenworkRuntimeConfigObjectFromSnapshot(
       openwork: {
         description: "OpenWork default agent",
         mode: "primary",
-        temperature: 0.2,
         prompt: OPENWORK_AGENT_PROMPT,
         permission: {
           ...permissions,
@@ -154,7 +153,6 @@ export function buildOpenworkRuntimeConfigObjectFromSnapshot(
       plain: {
         description: "A minimal agent with no OpenWork or OpenCode system prompt",
         mode: "primary",
-        temperature: 0.2,
         prompt: "You are a helpful assistant.",
         permission: {
           ...OPENWORK_TOOL_PERMISSION_DENIALS,

@@ -191,6 +191,8 @@ describe("openwork runtime config file", () => {
     // not via options, so it has no openwork option.
     expect(agent.plain?.options).toBeUndefined();
     expect(agent.plain?.prompt).toBe("You are a helpful assistant.");
+    expect(agent.openwork?.temperature).toBeUndefined();
+    expect(agent.plain?.temperature).toBeUndefined();
 
     // The openwork extension tools are denied at the agent level (not on the
     // session) so flipping agents never leaks the previous agent's denials.
