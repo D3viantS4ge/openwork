@@ -246,6 +246,25 @@ describe("unexpected task abort notification", () => {
     expect(notifications()).toHaveLength(0);
   });
 
+  test("abortSession records Stop intent before dispatch when the event outruns its response", async () => {
+    const sessionID = "session-abort-session-intent";
+    track(sessionID);
+    await startTurn(sessionID, "msg-user-1");
+
+    const gate = deferred<{ data: boolean }>();
+    const client = createClient(BASE_URL, undefined, { token: "token" });
+    client.session.abort = (async () => gate.promise) as unknown as typeof client.session.abort;
+    const abort = abortSession(client, sessionID);
+
+    // The aborted-message event arrives before the abort response resolves.
+    __applySessionSyncEventForTest(syncInput, abortedAssistantUpdate(sessionID, "msg-a1", "msg-user-1"));
+    expect(notifications()).toHaveLength(0);
+
+    gate.resolve({ data: true });
+    await expect(abort).resolves.toBe(true);
+    expect(notifications()).toHaveLength(0);
+  });
+
   test("a rejected send's turn id leaves the previous turn's abort ambiguous and quiet", async () => {
     const sessionID = "session-rejected-send";
     track(sessionID);
