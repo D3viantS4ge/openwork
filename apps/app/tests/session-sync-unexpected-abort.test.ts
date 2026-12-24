@@ -31,6 +31,8 @@ const {
 } = await import("../src/react-app/domains/session/sync/session-sync");
 const { getReactQueryClient } = await import("../src/react-app/infra/query-client");
 const { useNotificationStore } = await import("../src/react-app/kernel/notification-store");
+const { createClient } = await import("../src/app/lib/opencode");
+const { abortSession } = await import("../src/app/lib/opencode-session");
 const { interruptSessionTurn, submitAfterInterruption } = await import("../src/app/lib/opencode-interruption");
 
 const WORKSPACE_ID = "ws-unexpected-abort";
@@ -217,19 +219,44 @@ describe("unexpected task abort notification", () => {
     expect(notifications()).toHaveLength(1);
   });
 
-  test("overlapping Stop attempts: first rejects, second succeeds, late event stays quiet", async () => {
+  test("overlapping Stop attempts: first rejects while second is pending, second succeeds, late event stays quiet", async () => {
     const sessionID = "session-overlap-stop";
     track(sessionID);
     await startTurn(sessionID, "msg-user-1");
-    const failing = createMockClient({
-      abort: async () => {
-        throw new Error("network down");
-      },
-    });
 
-    await interruptSessionTurn(BASE_URL, failing, sessionID).catch(() => undefined);
-    await interruptSessionTurn(BASE_URL, createMockClient(), sessionID);
+    const gateA = deferred<{ data: boolean }>();
+    const stopA = interruptSessionTurn(BASE_URL, createMockClient({ abort: () => gateA.promise }), sessionID);
+
+    // The second Stop goes through the other abort entry point with a client
+    // created by createClient, so it shares the same [baseUrl, sessionID] key.
+    const gateB = deferred<{ data: boolean }>();
+    const clientB = createClient(BASE_URL, undefined, { token: "token" });
+    clientB.session.abort = (async () => gateB.promise) as unknown as typeof clientB.session.abort;
+    const stopB = abortSession(clientB, sessionID);
+
+    // A rejects while B is still pending.
+    gateA.reject(new Error("network down"));
+    await stopA.catch(() => undefined);
+    expect(notifications()).toHaveLength(0);
+
+    // B succeeds; the late aborted event must still stay quiet.
+    gateB.resolve({ data: true });
+    await expect(stopB).resolves.toBe(true);
     __applySessionSyncEventForTest(syncInput, abortedAssistantUpdate(sessionID, "msg-a1", "msg-user-1"));
+    expect(notifications()).toHaveLength(0);
+  });
+
+  test("a rejected send's turn id leaves the previous turn's abort ambiguous and quiet", async () => {
+    const sessionID = "session-rejected-send";
+    track(sessionID);
+    await startTurn(sessionID, "msg-user-a");
+    await submitAfterInterruption(BASE_URL, sessionID, async () => {
+      throw new Error("rejected");
+    }, "msg-user-b").catch(() => undefined);
+
+    // The rejected send advanced the recorded turn id, so the earlier turn's
+    // abort cannot be attributed and is deliberately not surfaced.
+    __applySessionSyncEventForTest(syncInput, abortedAssistantUpdate(sessionID, "msg-a1", "msg-user-a"));
     expect(notifications()).toHaveLength(0);
   });
 
