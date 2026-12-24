@@ -9,7 +9,8 @@
  */
 import type { Session } from "@opencode-ai/sdk/v2/client";
 import type { Client, ModelRef } from "../types";
-import { unwrap } from "./opencode";
+import { clientBaseUrl, unwrap } from "./opencode";
+import { noteAbortRequested } from "./opencode-interruption";
 import { DEFAULT_AGENT_NAME } from "../constants";
 
 export type AbortSessionLogContext = {
@@ -59,6 +60,10 @@ export async function abortSession(
 ): Promise<boolean> {
   logAbortSession("start", sessionID, directory, logContext);
   try {
+    // Record intent before dispatch so an aborted-message event that outruns
+    // the abort response still classifies as an intentional Stop.
+    const baseUrl = clientBaseUrl(client);
+    if (baseUrl) noteAbortRequested(baseUrl, sessionID);
     const aborted = unwrap(await client.session.abort({ sessionID, directory })) === true;
     logAbortSession("done", sessionID, directory, logContext, { aborted });
     return aborted;

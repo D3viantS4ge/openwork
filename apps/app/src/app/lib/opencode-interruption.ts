@@ -10,6 +10,7 @@ type Submission = {
   cancel: () => void;
   waitForTerminal?: boolean;
 };
+type AbortedTurnClassification = "intentional" | "unexpected" | "ambiguous";
 type Turn = {
   generation: number;
   submissions: Set<Submission>;
@@ -18,17 +19,99 @@ type Turn = {
   needsStop: boolean;
   holds: number;
   listeners: Set<() => void>;
+  /** User message id of the latest turn submitted by this client. */
+  currentTurnId: string | null;
+  /** Turn (user message id) with an intentional interruption requested. */
+  expectingTurnId: string | null;
+  /** Turn already classified as intentionally interrupted. */
+  stoppedTurnId: string | null;
+  /** Aborted assistant message id -> classification (bounded, idempotent). */
+  classifiedAborts: Map<string, AbortedTurnClassification>;
 };
 const turns = new Map<string, Turn>();
+const MAX_CLASSIFIED_ABORTS = 200;
 
 function turnFor(baseUrl: string, sessionID: string) {
   const key = JSON.stringify([baseUrl.replace(/\/+$/, ""), sessionID]);
   let turn = turns.get(key);
   if (!turn) {
-    turn = { generation: 0, submissions: new Set(), stopping: false, needsStop: false, holds: 0, listeners: new Set() };
+    turn = {
+      generation: 0, submissions: new Set(), stopping: false, needsStop: false, holds: 0, listeners: new Set(),
+      currentTurnId: null, expectingTurnId: null, stoppedTurnId: null, classifiedAborts: new Map(),
+    };
     turns.set(key, turn);
   }
   return turn;
+}
+
+/**
+ * Remember the user message id of a locally submitted turn. Called before the
+ * prompt is dispatched so an intentional Stop can be matched to its turn even
+ * when the engine's aborted-message event arrives before the abort HTTP reply.
+ * Turn attribution is best-effort for locally submitted turns: a send that is
+ * rejected before admission still advances the current turn id.
+ */
+export function noteTurnStarted(baseUrl: string, sessionID: string, userMessageID: string) {
+  const id = userMessageID.trim();
+  if (!id) return;
+  turnFor(baseUrl, sessionID).currentTurnId = id;
+}
+
+/**
+ * Record that this client is intentionally interrupting the session's current
+ * turn. Intent is exact-turn scoped: it matches only an aborted assistant
+ * message whose parentID is that turn's user message id. Nothing on settlement
+ * clears it — a rejected or uncertain abort request leaves the expectation
+ * bound to that turn, so an uncertain Stop suppresses that turn's toast rather
+ * than leaking into the next turn or raising a false error.
+ */
+export function noteAbortRequested(baseUrl: string, sessionID: string) {
+  const turn = turnFor(baseUrl, sessionID);
+  const turnId = turn.currentTurnId;
+  if (turnId === null) return;
+  if (turn.stoppedTurnId === turnId) return;
+  if (turn.expectingTurnId === turnId) return;
+  turn.expectingTurnId = turnId;
+}
+
+/**
+ * Classify a live aborted assistant message. Idempotent per assistant message
+ * id: duplicate events return the first classification.
+ * - intentional: the turn was intentionally stopped (or an extra aborted
+ *   assistant message in that same stopped turn).
+ * - unexpected: the current turn aborted without any intentional Stop.
+ * - ambiguous: attribution is not possible (missing parent id, an older turn,
+ *   or a Stop attempted before the turn id was known) — never notify.
+ */
+export function classifyAbortedTurn(
+  baseUrl: string,
+  sessionID: string,
+  assistantMessageID: string,
+  parentUserMessageID?: string,
+): { classification: AbortedTurnClassification; firstObservation: boolean } {
+  const turn = turnFor(baseUrl, sessionID);
+  const known = turn.classifiedAborts.get(assistantMessageID);
+  if (known) return { classification: known, firstObservation: false };
+  let classification: AbortedTurnClassification;
+  if (parentUserMessageID === undefined) {
+    classification = "ambiguous";
+  } else if (turn.expectingTurnId !== null && parentUserMessageID === turn.expectingTurnId) {
+    classification = "intentional";
+    turn.stoppedTurnId = turn.expectingTurnId;
+    turn.expectingTurnId = null;
+  } else if (turn.stoppedTurnId !== null && parentUserMessageID === turn.stoppedTurnId) {
+    classification = "intentional";
+  } else if (parentUserMessageID === turn.currentTurnId) {
+    classification = "unexpected";
+  } else {
+    classification = "ambiguous";
+  }
+  turn.classifiedAborts.set(assistantMessageID, classification);
+  if (turn.classifiedAborts.size > MAX_CLASSIFIED_ABORTS) {
+    const oldest = turn.classifiedAborts.keys().next().value;
+    if (oldest !== undefined) turn.classifiedAborts.delete(oldest);
+  }
+  return { classification, firstObservation: true };
 }
 
 /** Shared by visible panes and the background queue. A successor cannot enter
@@ -47,6 +130,7 @@ export async function submitAfterInterruption<T>(baseUrl: string, sessionID: str
   const submission: Submission = {
     messageID, settled: false, cancel, waitForTerminal,
   };
+  if (messageID) noteTurnStarted(baseUrl, sessionID, messageID);
   const pending = send(interruption !== undefined).then(
     (result) => { submission.settled = true; return result; },
     (error: unknown) => { submission.settled = true; submission.error = error; throw error; },
@@ -167,7 +251,7 @@ export function interruptSessionTurn(
     controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
   });
   const interruption = Promise.race([
-    stopForegroundTree(client, sessionID, directory, pending, controller.signal, options.admissionUnknown === true, options.admissionMessageID),
+    stopForegroundTree(baseUrl, client, sessionID, directory, pending, controller.signal, options.admissionUnknown === true, options.admissionMessageID),
     deadline,
   ]).then(() => {
     // Reconcile the old admission before releasing waiting successor sends.
@@ -189,6 +273,7 @@ export function interruptSessionTurn(
 }
 
 async function stopForegroundTree(
+  baseUrl: string,
   client: Client,
   rootID: string,
   directory: string | undefined,
@@ -212,6 +297,9 @@ async function stopForegroundTree(
   };
   const abort = async (sessionID: string) => {
     signal.throwIfAborted();
+    // Record intent before dispatch: the engine's aborted-message event can
+    // reach the client before this request's response.
+    noteAbortRequested(baseUrl, sessionID);
     // A false acknowledgement may mean the native cascade already stopped a
     // child. Only the final authoritative idle check establishes settlement.
     unwrap(await client.session.abort({ sessionID, directory }, options));

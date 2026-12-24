@@ -9,6 +9,7 @@ import { trackTaskCompleted, trackTaskFailed } from "@/app/lib/den-telemetry";
 import { observeModelsTaskEvent } from "@/app/lib/models-task-analytics";
 import { createClient, unwrap } from "@/app/lib/opencode";
 import { createClientV2, isOpencodeV2BaseUrl } from "@/app/lib/opencode-v2-adapter";
+import { classifyAbortedTurn } from "@/app/lib/opencode-interruption";
 import { perfNow, recordPerfLog } from "@/app/lib/perf-log";
 import { isGeneratedSessionTitle } from "@/app/lib/session-title";
 import { normalizeEvent } from "@/app/utils";
@@ -123,6 +124,20 @@ type DeltaFlushScheduler = (
 
 const idleStatus: SessionStatus = { type: "idle" };
 const syncs = new Map<string, SyncEntry>();
+// Delegated (child) sessions never raise the unexpected-abort notification —
+// their outcome already surfaces in the parent turn's tool result. Remembered
+// from session.created/updated events and snapshot sessions (bounded).
+const sessionParentIds = new Map<string, string>();
+const MAX_SESSION_PARENT_IDS = 2_000;
+
+function rememberSessionParent(sessionID: string | undefined, parentID: unknown) {
+  if (!sessionID || typeof parentID !== "string" || !parentID) return;
+  if (!sessionParentIds.has(sessionID) && sessionParentIds.size >= MAX_SESSION_PARENT_IDS) {
+    const oldest = sessionParentIds.keys().next().value;
+    if (oldest !== undefined) sessionParentIds.delete(oldest);
+  }
+  sessionParentIds.set(sessionID, parentID);
+}
 const sessionSnapshotFetchStarts = new WeakMap<OpenworkSessionHistory, number>();
 const todoSnapshotFirstSeen = new WeakMap<OpenworkSessionHistory, number>();
 const workspaceSyncDisposeGraceMs = 2_000;
@@ -979,6 +994,7 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
   if (event.type === "session.created") {
     const session = getSessionCreatedInfo(event);
     if (!session) return;
+    rememberSessionParent(session.id, session.parentID);
     for (const listener of entry.sessionCreatedListeners.keys()) listener(session);
     return;
   }
@@ -986,6 +1002,7 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
   if (event.type === "session.updated") {
     const update = getSessionUpdatedInfo(event);
     if (!update) return;
+    rememberSessionParent(update.sessionId, update.info.parentID);
     // Sidebar metadata updates must not depend on transcript tracking.
     for (const listener of entry.sessionUpdatedListeners.keys()) listener(update);
     const title = typeof update.info.title === "string" ? update.info.title : "";
@@ -1229,7 +1246,14 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
 
   if (event.type === "message.updated") {
     const props = (event.properties ?? {}) as {
-      info?: { id?: string; role?: UIMessage["role"] | string; sessionID?: string; time?: { created?: number; completed?: number } };
+      info?: {
+        id?: string;
+        role?: UIMessage["role"] | string;
+        sessionID?: string;
+        parentID?: string;
+        error?: unknown;
+        time?: { created?: number; completed?: number };
+      };
     };
     const info = props.info;
     if (!info?.id || !info.sessionID || (info.role !== "user" && info.role !== "assistant" && info.role !== "system")) {
@@ -1248,6 +1272,26 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
       });
     }
     if (!isTrackedSession(entry, info.sessionID)) return;
+    // Surface a live unexpected abort (an intentional Stop is matched to its
+    // turn; ambiguous cases stay silent). Historical aborts never reach this
+    // live event, so persisted transcript rendering and Resume are unchanged.
+    if (info.role === "assistant" && info.error !== undefined && !sessionParentIds.has(info.sessionID)) {
+      const presentation = presentOpencodeSessionError(info.error);
+      if (presentation.kind === "aborted") {
+        const { classification, firstObservation } = classifyAbortedTurn(
+          entry.input.baseUrl, info.sessionID, info.id, info.parentID,
+        );
+        if (classification === "unexpected" && firstObservation) {
+          notifyAlert({
+            kind: "system",
+            severity: "error",
+            title: t("session.unexpected_abort_title"),
+            body: t("session.unexpected_abort_body"),
+            dedupeKey: `session-unexpected-abort:${workspaceId}:${info.id}`,
+          });
+        }
+      }
+    }
     const created = info.time?.created;
     const completed = info.time?.completed;
     const next = {
@@ -2019,6 +2063,7 @@ export function seedSessionState(
 ) {
   // A reverted window cannot establish which messages are still visible.
   if (options.preview && snapshot.session.revert?.messageID) return;
+  rememberSessionParent(snapshot.session.id, snapshot.session.parentID);
   const queryClient = getReactQueryClient();
   const key = transcriptKey(workspaceId, snapshot.session.id);
   const projected = snapshotToUIMessages(snapshot);

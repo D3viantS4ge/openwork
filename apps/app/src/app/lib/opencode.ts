@@ -363,6 +363,13 @@ export function unwrap<T>(result: FieldsResult<T>): NonNullable<T> {
   throw new Error(message || "Unknown error");
 }
 
+const clientBaseUrls = new WeakMap<object, string>();
+
+/** The engine base URL a client created by `createClient` talks to. */
+export function clientBaseUrl(client: object): string | undefined {
+  return clientBaseUrls.get(client);
+}
+
 export function createClient(baseUrl: string, directory?: string, auth?: OpencodeAuth) {
   const headers: Record<string, string> = {};
   if (!isDesktopRuntime()) {
@@ -424,6 +431,7 @@ export function createClient(baseUrl: string, directory?: string, auth?: Opencod
     });
   };
 
+  clientBaseUrls.set(client, baseUrl);
   return client;
 }
 
